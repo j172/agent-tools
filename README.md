@@ -9,3 +9,5 @@ Incident ticket inbox for mall + health (Q1499). Cloudflare Worker + D1 on the f
 
 Setup: `npm install`; copy `wrangler.example.jsonc` to `wrangler.local.jsonc`; `npx wrangler d1 create incident-inbox`; apply migrations with `--remote`; `npm run deploy`; set the `TOKENS` secret (`mall:<t>,health:<t>,mallsa:<t>,hsa:<t>,routine:<t>`, each token at least 24 chars, all different) with `wrangler secret put`. Never put tokens in files, chat or payloads.
 Tests: `npm test`, `npm run typecheck`.
+
+Rotation: `_scratch\incident-inbox\set-tokens.ps1` (PC, run by the owner) regenerates ALL five tokens and resets the Worker secret; afterwards the mall and health host tokens must be re-copied (SA2, ops.env runner, logged in ops-runs.log) and the two session env vars are refreshed by the script itself.
