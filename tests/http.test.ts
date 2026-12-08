@@ -75,3 +75,9 @@ test('tokens: duplicate identity, shared token, short token, missing identity al
   assert.equal(await identify(`Bearer ${tok('hsa')}`, t), 'hsa');
   assert.equal(await identify('Bearer nope', t), null);
 });
+
+test('tokens: trailing CRLF on the secret (PowerShell stdin) does not change the last token', async () => {
+  const names = ['mall', 'health', 'mallsa', 'hsa', 'routine'];
+  const t = (await parseTokens(names.map((n) => `${n}:${tok(n)}`).join(',') + '\r\n'))!;
+  assert.equal(await identify(`Bearer ${tok('routine')}`, t), 'routine');
+});
