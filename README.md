@@ -7,6 +7,7 @@ Small, dependency-free skills for AI coding agents. No secrets belong in this re
 | Path | What it is |
 |---|---|
 | `muse-inbox/` | A task inbox that lets Claude Code hand safe, allow-listed tasks to Meta Muse: a Cloudflare Worker with D1, serving MCP over HTTPS, with every task kind denied unless allow-listed. Moved here from `j172/muse-inbox` with its full history. See `muse-inbox/README.md`; deploy it from that folder with wrangler. |
+| `claude-clean/` | A one-command cleanup of local Claude Code sessions on Windows: it stops orphaned or duplicate claude.exe processes and deletes the transcripts of sessions that have ended, keeping memory. Moved here from `j172/claude-clean` with its full history. See `claude-clean/README.md`. |
 | `skills/council/SKILL.md` | A project-neutral skill for reviewing a decision with several independent voices (researcher, logician, contrarian, optional topic expert) and producing consensus, disagreement and a decision. |
 
 ## council skill
