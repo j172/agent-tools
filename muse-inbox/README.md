@@ -50,6 +50,19 @@ Muse: paste [`docs/muse-connector-prompt.md`](docs/muse-connector-prompt.md) int
 
 Tests: `npm test` (Node >= 22.23.4, real SQLite, no network), `npm run typecheck`.
 
+## Getting notified of new tasks
+
+The inbox does not push. `tools/watch-inbox.ps1` (PowerShell 7) polls `list_tasks` every 60 s and prints one line for each new task addressed to a recipient (default `claude`):
+
+```
+pwsh -File tools/watch-inbox.ps1 -Url https://<your-worker>.workers.dev/mcp -LogPath ./inbox-watch.log
+```
+
+- **Where the token comes from:** the environment variable `MUSE_INBOX_TOKEN` (change it with `-TokenEnv`). The script never prints the token or writes it to disk.
+- **First poll:** it only records the tasks that are already there, so you are told about new ones only.
+- **Getting woken up:** point a file monitor at the log, for example Claude Code's Monitor tool with `tail -F inbox-watch.log | grep --line-buffered "MUSE NEW"`.
+- **Stopping it:** create `<LogPath>.STOP`.
+
 ## Threat model
 
 | Concern | What we do | What we do not claim |
