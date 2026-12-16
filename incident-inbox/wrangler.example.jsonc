@@ -1,0 +1,9 @@
+{
+  // Copy to wrangler.local.jsonc (untracked) and fill in your own values. Free *.workers.dev URL, no custom domain needed.
+  "name": "incident-inbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "d1_databases": [{ "binding": "DB", "database_name": "incident-inbox", "database_id": "YOUR_D1_DATABASE_ID", "migrations_dir": "migrations" }],
+  "triggers": { "crons": ["23 19 * * *"] }
+}
