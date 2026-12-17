@@ -11,7 +11,8 @@
 #   -StatePath   file that remembers task ids already seen (default: <LogPath>.seen)
 #   -StopPath    create this file to stop the loop (default: <LogPath>.STOP)
 # The token is read from the environment on every poll and is never printed or written to disk.
-# The first poll only records the tasks that already exist; after that each new task prints:
+# The first poll records the tasks that already exist; an unseen one that is still pending is printed with backlog=yes
+# (so a restart never swallows a task that arrived while the watcher was down). After that each new task prints:
 #   <ISO time> MUSE NEW id=<id> kind=<kind> from=<from> status=<status> title=<title>
 # Errors print "MUSE WATCH ERROR <message>" and the loop keeps going.
 param(
@@ -52,9 +53,10 @@ while (-not (Test-Path $StopPath)) {
       $key = [string]$task.id
       if ($known -contains $key) { continue }
       Add-Content $StatePath $key
-      if ($first) { continue }
+      if ($first -and $task.status -ne 'pending') { continue }
+      $backlog = if ($first) { ' backlog=yes' } else { '' }
       $title = if ($task.payload.title) { $task.payload.title } else { '' }
-      $msg = '{0} MUSE NEW id={1} kind={2} from={3} status={4} title={5}' -f (Get-Date).ToString('s'), $task.id, $task.kind, $task.from, $task.status, $title
+      $msg = '{0} MUSE NEW id={1} kind={2} from={3} status={4}{5} title={6}' -f (Get-Date).ToString('s'), $task.id, $task.kind, $task.from, $task.status, $backlog, $title
       Add-Content $LogPath $msg; Write-Host $msg
     }
     $first = $false

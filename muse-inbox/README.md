@@ -59,7 +59,7 @@ pwsh -File tools/watch-inbox.ps1 -Url https://<your-worker>.workers.dev/mcp -Log
 ```
 
 - **Where the token comes from:** the environment variable `MUSE_INBOX_TOKEN` (change it with `-TokenEnv`). The script never prints the token or writes it to disk.
-- **First poll:** it only records the tasks that are already there, so you are told about new ones only.
+- **First poll:** it records the tasks that are already there. A task it has not seen before that is still `pending` is printed with `backlog=yes`, so a task that arrived while the watcher was down is never swallowed by a restart; done tasks stay silent.
 - **Getting woken up:** point a file monitor at the log, for example Claude Code's Monitor tool with `tail -F inbox-watch.log | grep --line-buffered "MUSE NEW"`.
 - **Stopping it:** create `<LogPath>.STOP`.
 
