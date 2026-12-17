@@ -41,6 +41,7 @@ SOFTWARE.
 | fixing-accessibility | https://github.com/ibelick/ui-skills | MIT (per the skill's frontmatter) | See the upstream `LICENSE` for the copyright holder |
 | github-actions | https://github.com/BagelHole/DevOps-Security-Agent-Skills | MIT (per the skill's frontmatter) | See the upstream `LICENSE` for the copyright holder |
 | mysql | https://github.com/BagelHole/DevOps-Security-Agent-Skills | MIT (per the skill's frontmatter) | See the upstream `LICENSE` for the copyright holder |
+| pr (part of its Summary section) | https://github.com/humanlayer/humanlayer (`show-me` skill, by Dex Horthy) | Apache-2.0 (verified from the repo's licence metadata on 2026-12-17) | Credited in `skills/pr/CREDITS.md`; keep that file |
 | modern-web-guidance | https://github.com/GoogleChrome/modern-web-guidance | Apache-2.0 | `LICENSE` is kept inside the skill folder |
 
 ## Not included
