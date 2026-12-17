@@ -1,0 +1,17 @@
+{
+  "project": "example",
+  "checkoutRoots": ["c:/work/example-wt", "d:/repos/example"],
+  "protectedBranches": ["main", "master"],
+  "pushProtectedAllowedDirs": ["integrator"],
+  "mergeAllowedDirs": ["integrator"],
+  "escalateTo": "the integrator",
+  "forbiddenPaths": [".agents/hooks/", ".github/workflows/"],
+  "forbiddenPathsExemptDirs": ["integrator"],
+  "testEditDeny": true,
+  "testEditAllowEnv": "CLAUDE_ALLOW_TEST_EDITS",
+  "portRules": [
+    { "dirPattern": "^worker3", "blockedPorts": [3300], "message": "worker3 servers use ports 3381-3389 only." }
+  ],
+  "blockWikiRawUrl": false,
+  "stopGate": true
+}

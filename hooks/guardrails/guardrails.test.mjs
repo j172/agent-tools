@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { check, loadConfig, normalizeConfig, DEFAULT_CONFIG, stopCheck, testEditBlock, forbiddenPathBlock } from './guardrails.mjs';
+
+const cfg = normalizeConfig({
+  checkoutRoots: ['c:/work/p-wt'],
+  pushProtectedAllowedDirs: ['sa'],
+  mergeAllowedDirs: ['sa'],
+  escalateTo: 'SA',
+  forbiddenPaths: ['.agents/hooks/', 'package.json'],
+  forbiddenPathsExemptDirs: ['sa'],
+  testEditDeny: true,
+  portRules: [{ dirPattern: '^pg3', blockedPorts: [3300], message: 'no 3300' }],
+  stopGate: true,
+});
+const at = (d) => ({ projectDir: `C:\\work\\p-wt\\${d}`, config: cfg });
+const bash = (command, ctx = at('pg1')) => check('Bash', { command }, ctx);
+
+test('global rules apply without any config', () => {
+  const ctx = { projectDir: 'C:/anywhere/x', config: DEFAULT_CONFIG };
+  for (const c of ['git reset --hard', 'git clean -fd', 'git push -f origin x', 'git branch -D x', 'git checkout .', 'git switch -f x', 'git worktree remove --force y', 'cat .env', 'node --env-file=.env x.mjs'])
+    assert.ok(bash(c, ctx), c);
+  for (const c of ['git status', 'git push origin feat/x', 'git clean -n', 'cat .env.example', 'git push origin main', 'gh pr merge 5'])
+    assert.equal(bash(c, ctx), null, c);
+});
+
+test('push to a protected branch and PR merge: blocked except allowed dirs, only inside a configured checkout', () => {
+  for (const c of ['git push origin main', 'git push origin HEAD:main', 'git push --all', 'gh pr merge 5', 'gh api repos/o/r/pulls/5/merge -X PUT'])
+    assert.ok(bash(c), c);
+  assert.equal(bash('git push origin main', at('sa')), null);
+  assert.equal(bash('gh pr merge 5', at('sa')), null);
+  assert.equal(bash('git push origin feat/main-menu'), null);
+  assert.equal(bash('git push origin main', { projectDir: 'C:/other/pg1', config: cfg }), null);
+  assert.ok(bash('git push -f origin sa-x', at('sa')), 'force push is blocked for everyone');
+});
+
+test('port rule only for matching worktree names', () => {
+  assert.ok(bash('npm run dev -- --port 3300', at('pg3')));
+  assert.equal(bash('npm run dev -- --port 3381', at('pg3')), null);
+  assert.equal(bash('npm run dev -- --port 3300', at('pg1')), null);
+});
+
+test('forbidden paths: exact file or directory prefix, exempt dirs, outside project untouched', () => {
+  const edit = (file, d) => check('Edit', { file_path: file }, at(d));
+  assert.ok(edit('C:/work/p-wt/pg1/.agents/hooks/guardrails.mjs', 'pg1'));
+  assert.ok(edit('C:\\work\\p-wt\\pg1\\package.json', 'pg1'));
+  assert.equal(edit('C:/work/p-wt/pg1/src/package.json', 'pg1'), null);
+  assert.equal(edit('C:/work/p-wt/sa/.agents/hooks/x.mjs', 'sa'), null);
+  assert.equal(forbiddenPathBlock('Edit', { file_path: 'C:/work/p-wt/pg1/package.json' }, { projectDir: 'C:/other/pg1', config: cfg }), null);
+  assert.equal(forbiddenPathBlock('Read', { file_path: 'C:/work/p-wt/pg1/package.json' }, at('pg1')), null);
+});
+
+test('test-edit deny: tracked unlisted denied; listed, untracked, other files allowed; off by config', () => {
+  const ctx = (extra = {}) => ({ ...at('pg1'), isTracked: () => true, ...extra });
+  const f = 'C:/work/p-wt/pg1/tests/a.test.ts';
+  assert.ok(testEditBlock('Edit', { file_path: f }, ctx()));
+  assert.equal(testEditBlock('Edit', { file_path: f }, ctx({ allowTestEdits: 'tests/a.test.ts' })), null);
+  assert.ok(testEditBlock('Edit', { file_path: f }, ctx({ allowTestEdits: 'tests/b.test.ts' })));
+  assert.equal(testEditBlock('Edit', { file_path: f }, ctx({ isTracked: () => false })), null);
+  assert.equal(testEditBlock('Edit', { file_path: 'C:/work/p-wt/pg1/src/a.ts' }, ctx()), null);
+  assert.equal(testEditBlock('Edit', { file_path: f }, { ...ctx(), config: { ...cfg, testEditDeny: false } }), null);
+  assert.match(testEditBlock('Edit', { file_path: f }, ctx()), /CLAUDE_ALLOW_TEST_EDITS/);
+});
+
+test('config loading: missing, invalid and wrong-typed files fall back safely', () => {
+  assert.deepEqual(loadConfig('C:/nope'), { ...DEFAULT_CONFIG });
+  assert.deepEqual(loadConfig('x', { read: () => '{bad' }), { ...DEFAULT_CONFIG });
+  const n = normalizeConfig({ checkoutRoots: 'x', stopGate: 'yes', portRules: [{ dirPattern: 1 }], escalateTo: 'Z' });
+  assert.deepEqual(n.checkoutRoots, []);
+  assert.equal(n.stopGate, false);
+  assert.deepEqual(n.portRules, []);
+  assert.equal(n.escalateTo, 'Z');
+});
+
+test('stop gate: off by config, off outside project, blocks on red changed test, budget lets go', () => {
+  const base = { projectDir: 'C:/work/p-wt/pg1', config: cfg };
+  let count = 0;
+  const deps = {
+    env: {}, exists: () => true, changed: () => ['tests/a.test.ts'],
+    run: () => ({ status: 1, out: 'boom', unrunnable: false }),
+    readCount: () => count, writeCount: (n) => { count = n; },
+  };
+  assert.equal(stopCheck({ ...base, config: { ...cfg, stopGate: false } }, deps), null);
+  assert.equal(stopCheck({ projectDir: 'C:/other/x', config: cfg }, deps), null);
+  assert.match(stopCheck(base, deps), /attempt 1\/3/);
+  assert.match(stopCheck(base, deps), /attempt 2\/3/);
+  assert.match(stopCheck(base, deps), /attempt 3\/3/);
+  assert.equal(stopCheck(base, deps), null);
+  assert.equal(stopCheck(base, { ...deps, env: { CI: '1' } }), null);
+  assert.equal(stopCheck(base, { ...deps, run: () => ({ status: 1, out: 'x', unrunnable: true }) }), null);
+});
