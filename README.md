@@ -21,6 +21,10 @@ Small, dependency-free skills for AI coding agents. No secrets belong in this re
 
 Copy `skills/council/` into the skills folder of your agent tool. Edit it only here, then re-copy; do not edit local copies.
 
+## Syncing skills into a project
+
+`node scripts/sync-skills.mjs --target <project>/.agents/skills` compares every canonical skill in `skills/` with the project's copy and reports `same`, `drift`, `missing` or project-only. It is a dry run and exits 1 when anything is out of sync. Add `--apply` to copy the canonical files over, and `--only a,b` to limit it to some skills. A skill's `PROJECT.md` and skills that exist only in the project are never touched. Tests: `node --test scripts/sync-skills.test.mjs`.
+
 ## License
 
 MIT. See `LICENSE`.
