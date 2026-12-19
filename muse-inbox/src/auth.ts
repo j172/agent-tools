@@ -1,6 +1,8 @@
 import type { Identity } from './kinds.ts';
 
-const NAMES: Identity[] = ['claude', 'muse'];
+const NAMES: Identity[] = ['claude', 'muse', 'mall'];
+/** claude and muse are required; mall (the stock-sync consumer, MSS-01) is optional so an older two-token secret keeps working. */
+const REQUIRED: Identity[] = ['claude', 'muse'];
 const MIN_TOKEN = 24;
 
 export type TokenTable = Array<{ identity: Identity; digest: Uint8Array }>;
@@ -33,7 +35,7 @@ export async function parseTokens(secret: string | undefined): Promise<TokenTabl
     seenTokens.add(token);
     table.push({ identity: name, digest: await sha256(token) });
   }
-  return table.length === NAMES.length ? table : null;
+  return REQUIRED.every((n) => table.some((e) => e.identity === n)) ? table : null;
 }
 
 /** Identity from "Authorization: Bearer <token>"; every entry is compared (constant time per entry) so timing does not reveal which matched. */
