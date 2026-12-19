@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import { kindsFor, otherParty, type Identity } from './kinds.ts';
+import { kindsFor, otherParty, recipientsFor, type Identity } from './kinds.ts';
 
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_PENDING_PER_SENDER = 100;
@@ -54,10 +54,12 @@ const NOT_BEFORE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:
 export interface PostArgs { to?: unknown; kind?: unknown; payload?: unknown; key?: unknown; not_before?: unknown }
 
 export async function postTask(db: Db, who: Identity, a: PostArgs, now: Date): Promise<Ok<{ task: ReturnType<typeof view>; deduped: boolean }> | Fail> {
-  if (a.to !== otherParty(who)) return fail('bad_recipient', `${who} may only post to ${otherParty(who)}`);
+  const targets = recipientsFor(who);
+  if (typeof a.to !== 'string' || !(targets as string[]).includes(a.to)) return fail('bad_recipient', targets.length ? `${who} may only post to ${targets.join(', ')}` : `${who} cannot post tasks`);
   const specs = kindsFor(who);
   if (typeof a.kind !== 'string' || !/^[a-z_]{1,32}$/.test(a.kind) || !Object.hasOwn(specs, a.kind)) return fail('kind_not_allowed', `allowed for ${who}: ${Object.keys(specs).join(', ')}`);
   const spec = specs[a.kind];
+  if (a.to !== (spec.to ?? otherParty(who))) return fail('bad_recipient', `${a.kind} is addressed to ${spec.to ?? otherParty(who)}`);
 
   let payload: Record<string, unknown> = {};
   if (a.payload !== undefined) {
@@ -69,7 +71,10 @@ export async function postTask(db: Db, who: Identity, a: PostArgs, now: Date): P
   }
   if (a.kind === 'fill_stop') payload.max_attempts = 1;
   const json = JSON.stringify(payload);
-  if (new TextEncoder().encode(json).length > MAX_PAYLOAD_BYTES) return fail('payload_too_large', `max ${MAX_PAYLOAD_BYTES} bytes`);
+  const cap = spec.maxBytes ?? MAX_PAYLOAD_BYTES;
+  if (new TextEncoder().encode(json).length > cap) return fail('payload_too_large', `max ${cap} bytes`);
+  const bad = spec.validate?.(payload, now);
+  if (bad) return fail('bad_payload', bad);
   if (looksLikeSecret(json)) return fail('no_secrets_in_tasks', 'payload looks like it contains a credential; remove it');
 
   let key: string | null = null;
@@ -115,7 +120,7 @@ export async function expireStale(db: Db, now: Date): Promise<number> {
   const any = new Date(now.getTime() - STALE_PENDING_DAYS * 86400000).toISOString();
   const stuck = new Date(now.getTime() - 86400000).toISOString();
   const a = await db.run(
-    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report') AND created_at < ?) OR created_at < ?)",
+    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report','stock_update') AND created_at < ?) OR created_at < ?)",
     [nowIso, note, any],
   );
   // A claimed task whose lease ran out a day ago and was never picked up again (e.g. nobody polls any more) is closed too.
@@ -144,7 +149,7 @@ export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: 
     [nowIso, leaseUntil, who, nowIso, nowIso],
   );
   if (!r[0]) return { ok: true, task: null };
-  const spec = kindsFor(otherParty(who))[r[0].kind];
+  const spec = kindsFor(r[0].from_id as Identity)[r[0].kind];
   const allowed = spec ? spec.allowed || 'Read it and acknowledge with complete_task. Nothing else.' : 'Kind is not on the whitelist: complete_task with status "failed" and result "kind not allowed". Do nothing else.';
   return { ok: true, task: { ...view(r[0]), allowed_actions: allowed } };
 }

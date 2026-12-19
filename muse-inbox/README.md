@@ -16,7 +16,7 @@ Muse's connector calls show **no approval card**: whatever sits in the inbox run
 
 - **Server-side default-deny kind whitelist.** The `claude` token may post only `ping`, `read_check` and `fill_stop` (read and report; or fill a form and stop before submitting). Any other kind (`submit`, `post`, `save`, `delete`, `send`, `pay`, `change_setting`, unknown names) is rejected **before anything is stored**. Adding a kind is a code change with a test, never a runtime setting.
 - **Real-world approval stays with the human.** State-changing steps never go through the inbox: the human says "go ahead" in the Muse chat.
-- Per-identity permissions in code: each identity claims and completes only mail addressed to itself. `claude` posts only the three whitelisted kinds to `muse` (and acknowledges the `note`/`report` mail it receives); `muse` posts only `note`/`report` back and cannot queue work for itself. A repeated identity or one token shared by two identities makes the whole `TOKENS` secret invalid (500), so one identity can never act as the other.
+- Per-identity permissions in code: each identity claims and completes only mail addressed to itself. `claude` posts only the three whitelisted kinds to `muse` (and acknowledges the `note`/`report` mail it receives); `muse` posts `note`/`report` back to `claude` and `stock_update` to `mall`, and cannot queue work for itself. A repeated identity or one token shared by two identities makes the whole `TOKENS` secret invalid (500), so one identity can never act as the other.
 - Credential-looking text (bearer strings, `password=...`, long opaque runs) is refused in payloads and results, so tokens never travel through tasks.
 - Stateless, idempotent, no runtime dependencies: dedupe key, lease with attempt cap (3 expired leases = failed), `complete_task` is a no-op the second time, `not_before` (at most 30 days ahead), per-sender open-task cap (unclaimed notes expire after 7 days, other unclaimed tasks after 30, so the cap cannot stall), 30-day retention cron.
 - `fill_stop` is enforced to **one attempt on the server**: if its lease expires it is failed, never re-issued.
@@ -40,7 +40,7 @@ cp wrangler.example.jsonc wrangler.local.jsonc      # untracked; fill in your ow
 npx wrangler d1 create muse-inbox                    # copy the printed database_id into wrangler.local.jsonc
 npx wrangler d1 migrations apply muse-inbox --remote --config wrangler.local.jsonc
 npm run deploy
-npx wrangler secret put TOKENS --config wrangler.local.jsonc   # type: claude:<token1>,muse:<token2>
+npx wrangler secret put TOKENS --config wrangler.local.jsonc   # type: claude:<token1>,muse:<token2>[,mall:<token3>]   (mall is the optional stock-sync consumer; claude and muse are required)
 ```
 
 Make two tokens (>= 24 chars each): `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"` (run twice). Never put tokens in files, chat or task payloads. Endpoint: `https://muse-inbox.<your-subdomain>.workers.dev/mcp`; `GET /health` answers `ok`.
@@ -110,3 +110,9 @@ Muse 的連接器呼叫**不會出現核准卡**：信箱裡有什麼就會被�
 ### 授權
 
 MIT，見 [LICENSE](LICENSE)。
+
+## stock_update (MSS-01, mall stock and price sync)
+
+`muse` may post kind `stock_update` to recipient `mall`; only the `mall` identity can claim and complete it, and `mall` posts nothing. The mall token is an optional third entry of the `TOKENS` secret (`mall:<token>`, 24+ characters, never shared with another identity); the owner creates it and stores it as a Worker secret and in the mall host environment, never in a file, chat or task.
+
+Payload (one task = up to 50 rows, at most 56 KiB): `{ "shop": "shopee" | "iopen", "rows": [{ "item_id", "model_id"?, "shopee_item_id"? (iopen rows only), "stock"? (integer 0..1000000), "price"? (number > 0), "title"? (1-200 chars), "listed"? (boolean), "observed_at" (ISO time with offset, at most 5 minutes ahead of the server clock) }] }`. Every row needs at least one of stock, price, title, listed. Unknown keys, a bad value or an unknown shop reject the whole task with `bad_payload` and nothing is stored. Unclaimed `stock_update` tasks expire after 7 days like notes. The mall consumer validates again before it writes anything.
