@@ -68,8 +68,20 @@ A list of testing decisions that were made. Include:
 
 A description of the things that are out of scope for this spec.
 
+## Market and Launch
+
+Only for user-facing features (new pages, sections, content types, channels). Leave it out for internal tooling. Every fact here needs a source: a URL with the date read, or our own analytics with the date range. Mark anything unchecked as unchecked.
+
+- **Comparable sites:** up to five sites that serve the same readers. For each: what it has that we lack, what we have that it lacks, and the URL checked.
+- **Our angle:** one or two sentences on why a reader picks us for this feature, tied to the gaps above.
+- **Channels:** which of our own channels carry it (search, social posts, Telegram, newsletters, internal links), and what each one says.
+- **Success metrics:** each metric with its baseline (current value, source, date range), a target, and a re-measure date (for example 14 and 28 days after launch).
+- **Launch steps:** before launch, launch day, after launch; a go/no-go check at each step; who measures, and when.
+
 ## Further Notes
 
 Any further notes about the feature.
 
 </spec-template>
+
+The "Market and Launch" section adapts the competitor-analysis and gtm-strategy skills of phuryn/pm-skills (MIT): it is reduced to what a small content site can check itself, and nothing is installed.
