@@ -14,6 +14,15 @@ test('whitelist: the claude token can post ping, read_check, fill_stop', async (
   assert.equal((await post(db, 'fill_stop', { payload: TEMPLATE })).ok, true);
 });
 
+test('warroom_task (Q2267): claude may post it only with the template plus basis; muse may not post it', async () => {
+  const db = memDb();
+  assert.equal((await post(db, 'warroom_task', { payload: TEMPLATE })).ok, false);
+  assert.equal((await post(db, 'warroom_task', { payload: { ...TEMPLATE, basis: '' } })).ok, false);
+  const r = await post(db, 'warroom_task', { payload: { ...TEMPLATE, basis: 'Q2265b' } });
+  assert.equal(r.ok, true);
+  assert.equal((await postTask(db, 'muse', { to: 'claude', kind: 'warroom_task', payload: { ...TEMPLATE, basis: 'x' } }, T0)).ok, false);
+});
+
 test('whitelist: every submit-type kind and any unknown kind is rejected and nothing is stored', async () => {
   const db = memDb();
   for (const k of [...BLOCKED_KINDS, 'browse', 'unknown', 'PING', 'ping ', '__proto__', 'constructor', 'toString']) {

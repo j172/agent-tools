@@ -29,6 +29,12 @@ export const CLAUDE_KINDS: Record<string, KindSpec> = {
       'Fill the form, then STOP before any submit, save, send, pay or delete. Report exactly what is filled. Never submit. Stop at any login, CAPTCHA or OTP.',
     required: TEMPLATE,
   },
+  // Owner rulings Q2266/Q2267 (2026-12-21): MUSE works for Warroom like SA; Warroom assigns tasks directly, citing their basis.
+  warroom_task: {
+    allowed:
+      "A task assigned by Warroom (the owner's PM) under the owner's rulings; basis names the ruling or quotes the owner's words. Do only what goal asks, within forbidden, on the named site_account; you may save the changes it asks for. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless basis quotes the owner's own words asking for exactly that. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
+    required: [...TEMPLATE, 'basis'],
+  },
 };
 
 /** Kinds the muse token may post: note/report to claude, stock_update to mall (MSS-01, spec docs/SPEC-MUSE-STOCK-SYNC.md §3). */

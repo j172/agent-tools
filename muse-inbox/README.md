@@ -14,7 +14,7 @@ Inspired by [alan8983/muse-mcp-bridge](https://github.com/alan8983/muse-mcp-brid
 
 Muse's connector calls show **no approval card**: whatever sits in the inbox runs. So the safety has to live on the server, not in Muse's good manners.
 
-- **Server-side default-deny kind whitelist.** The `claude` token may post only `ping`, `read_check` and `fill_stop` (read and report; or fill a form and stop before submitting). Any other kind (`submit`, `post`, `save`, `delete`, `send`, `pay`, `change_setting`, unknown names) is rejected **before anything is stored**. Adding a kind is a code change with a test, never a runtime setting.
+- **Server-side default-deny kind whitelist.** The `claude` token may post only `ping`, `read_check`, `fill_stop` (read and report; or fill a form and stop before submitting) and `warroom_task` (owner rulings Q2266/Q2267: MUSE works for Warroom like SA; a task assigned by Warroom with a required `basis` naming the ruling or quoting the owner; Muse may save the changes it asks for, never pay, delete, change security settings or post publicly unless the basis quotes the owner asking for exactly that). Any other kind (`submit`, `post`, `save`, `delete`, `send`, `pay`, `change_setting`, unknown names) is rejected **before anything is stored**. Adding a kind is a code change with a test, never a runtime setting.
 - **Real-world approval stays with the human.** State-changing steps never go through the inbox: the human says "go ahead" in the Muse chat.
 - Per-identity permissions in code: each identity claims and completes only mail addressed to itself. `claude` posts only the three whitelisted kinds to `muse` (and acknowledges the `note`/`report` mail it receives); `muse` posts `note`/`report` back to `claude` and `stock_update` to `mall`, and cannot queue work for itself. A repeated identity or one token shared by two identities makes the whole `TOKENS` secret invalid (500), so one identity can never act as the other.
 - Credential-looking text (bearer strings, `password=...`, long opaque runs) is refused in payloads and results, so tokens never travel through tasks.
@@ -89,7 +89,7 @@ MIT, see [LICENSE](LICENSE).
 
 Muse 的連接器呼叫**不會出現核准卡**：信箱裡有什麼就會被執行。所以安全必須放在伺服器端，而不是靠 Muse 自律。
 
-- **伺服器端預設拒絕的任務種類白名單**：`claude` 權杖只能送 `ping`、`read_check`、`fill_stop`（只讀回報；或填表但在送出前停下）。其他種類（`submit`、`post`、`save`、`delete`、`send`、`pay`、`change_setting`、未知名稱）在**寫入資料庫之前**就被拒絕。新增種類要改程式並附測試，不是執行期設定。
+- **伺服器端預設拒絕的任務種類白名單**：`claude` 權杖只能送 `ping`、`read_check`、`fill_stop`（只讀回報；或填表但在送出前停下），以及 `warroom_task`（站長裁示 Q2266／Q2267：MUSE 是 Warroom 的 SA；Warroom 依裁示指派的工作，必填 `basis` 寫明依據；Muse 可儲存其要求的修改，除非 basis 引用站長原話明確要求，否則不付款、不刪除、不改安全設定、不公開發文）。其他種類（`submit`、`post`、`save`、`delete`、`send`、`pay`、`change_setting`、未知名稱）在**寫入資料庫之前**就被拒絕。新增種類要改程式並附測試，不是執行期設定。
 - **真實世界的核准留給人**：會改變狀態的動作不走信箱，由人在 Muse 對話中說「可以」。
 - 權限依身分寫在程式裡：`claude` 能送給 `muse`，但不能 claim／complete；`muse` 只能 claim／complete 自己的任務，且只能回送 `note`／`report`；Muse 不能替自己排工作。
 - 看起來像憑證的文字（Bearer、`password=...`、長亂碼）在內容與結果中一律拒收，權杖不會經由任務外流。
