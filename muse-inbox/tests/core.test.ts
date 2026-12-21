@@ -14,13 +14,13 @@ test('whitelist: the claude token can post ping, read_check, fill_stop', async (
   assert.equal((await post(db, 'fill_stop', { payload: TEMPLATE })).ok, true);
 });
 
-test('owner_request (Q2266): claude may post it only with the template plus owner_words; muse may not post it', async () => {
+test('warroom_task (Q2267): claude may post it only with the template plus basis; muse may not post it', async () => {
   const db = memDb();
-  assert.equal((await post(db, 'owner_request', { payload: TEMPLATE })).ok, false);
-  assert.equal((await post(db, 'owner_request', { payload: { ...TEMPLATE, owner_words: '' } })).ok, false);
-  const r = await post(db, 'owner_request', { payload: { ...TEMPLATE, owner_words: '請今晚把 iOPEN 改價做完' } });
+  assert.equal((await post(db, 'warroom_task', { payload: TEMPLATE })).ok, false);
+  assert.equal((await post(db, 'warroom_task', { payload: { ...TEMPLATE, basis: '' } })).ok, false);
+  const r = await post(db, 'warroom_task', { payload: { ...TEMPLATE, basis: 'Q2265b' } });
   assert.equal(r.ok, true);
-  assert.equal((await postTask(db, 'muse', { to: 'claude', kind: 'owner_request', payload: { ...TEMPLATE, owner_words: 'x' } }, T0)).ok, false);
+  assert.equal((await postTask(db, 'muse', { to: 'claude', kind: 'warroom_task', payload: { ...TEMPLATE, basis: 'x' } }, T0)).ok, false);
 });
 
 test('whitelist: every submit-type kind and any unknown kind is rejected and nothing is stored', async () => {

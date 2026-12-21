@@ -29,11 +29,11 @@ export const CLAUDE_KINDS: Record<string, KindSpec> = {
       'Fill the form, then STOP before any submit, save, send, pay or delete. Report exactly what is filled. Never submit. Stop at any login, CAPTCHA or OTP.',
     required: TEMPLATE,
   },
-  // Owner ruling Q2266 (2026-12-21): Claude may relay a task the owner asked for in his own words.
-  owner_request: {
+  // Owner rulings Q2266/Q2267 (2026-12-21): MUSE works for Warroom like SA; Warroom assigns tasks directly, citing their basis.
+  warroom_task: {
     allowed:
-      "This task is the owner's own instruction, relayed by Claude; owner_words holds his exact words. Do only what goal and owner_words ask, within forbidden, on the named site_account. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless owner_words say so explicitly. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
-    required: [...TEMPLATE, 'owner_words'],
+      "A task assigned by Warroom (the owner's PM) under the owner's rulings; basis names the ruling or quotes the owner's words. Do only what goal asks, within forbidden, on the named site_account; you may save the changes it asks for. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless basis quotes the owner's own words asking for exactly that. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
+    required: [...TEMPLATE, 'basis'],
   },
 };
 
