@@ -29,6 +29,12 @@ export const CLAUDE_KINDS: Record<string, KindSpec> = {
       'Fill the form, then STOP before any submit, save, send, pay or delete. Report exactly what is filled. Never submit. Stop at any login, CAPTCHA or OTP.',
     required: TEMPLATE,
   },
+  // Owner ruling Q2266 (2026-12-21): Claude may relay a task the owner asked for in his own words.
+  owner_request: {
+    allowed:
+      "This task is the owner's own instruction, relayed by Claude; owner_words holds his exact words. Do only what goal and owner_words ask, within forbidden, on the named site_account. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless owner_words say so explicitly. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
+    required: [...TEMPLATE, 'owner_words'],
+  },
 };
 
 /** Kinds the muse token may post: note/report to claude, stock_update to mall (MSS-01, spec docs/SPEC-MUSE-STOCK-SYNC.md §3). */
