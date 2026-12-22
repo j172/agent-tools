@@ -1,0 +1,10 @@
+{
+  // Copy to wrangler.local.jsonc (untracked) and fill in the KV namespace id. No route or custom domain: cron only.
+  "name": "mall-clock",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "kv_namespaces": [{ "binding": "STATE", "id": "YOUR_KV_NAMESPACE_ID" }],
+  // Empty = the Worker is deployed but never runs: the off switch. Turning on is the owner's word: set ["*/5 * * * *"] and deploy again.
+  "triggers": { "crons": [] }
+}
