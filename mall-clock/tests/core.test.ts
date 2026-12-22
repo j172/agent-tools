@@ -95,9 +95,19 @@ test('UptimeRobot not answering is never reported as our site being down, and ke
   ];
   for (const f of broken) await h.step('00:05', f);
   assert.deepEqual([h.sent.length, h.writes()], [1, 1]);
-  assert.equal(h.logs.length, broken.length);
+  assert.equal(h.logs.filter((l) => l.includes('did not answer')).length, broken.length);
   await h.step('00:35', list(monitor(1, 'DOWN')));
   assert.equal(h.sent.length, 1, 'no second alert after the API comes back');
+});
+
+test('the log shows how many monitors were read and any status we do not know', async () => {
+  const h = harness();
+  await h.step('00:00', list(monitor(1, 'UP'), monitor(2, 'DOWN')));
+  assert.equal(h.logs.at(-1), '[mall-clock] monitors read=2 understood=2');
+  await h.step('00:05', list({ id: 1, friendlyName: 'a', status: 9 }, { id: 2, friendlyName: 'b', status: 2 }));
+  assert.equal(h.logs.at(-1), '[mall-clock] monitors read=2 understood=0 unknown-status=9,2');
+  await h.step('00:10', list(monitor(1, 'UP'), monitor(3, 'SEEMS_DOWN')));
+  assert.equal(h.logs.at(-1), '[mall-clock] monitors read=2 understood=1 unknown-status="SEEMS_DOWN"');
 });
 
 test('a message that cannot be sent is retried; a paused monitor is forgotten', async () => {

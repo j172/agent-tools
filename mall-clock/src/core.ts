@@ -82,10 +82,24 @@ export async function readMonitors(key: string, fetchImpl: typeof fetch): Promis
     if (!res.ok) return null;
     const data = ((await res.json()) as { data?: unknown } | null)?.data;
     if (!Array.isArray(data)) return null;
-    return data.filter((m): m is Monitor => !!m && typeof m.id === 'number' && typeof m.friendlyName === 'string' && typeof m.status === 'string');
+    return data as Monitor[];
   } catch {
     return null;
   }
+}
+
+export const KNOWN_STATUSES = new Set(['PAUSED', 'STARTED', 'UP', 'LOOKS_DOWN', 'DOWN']);
+
+/** The entries we can act on, and one log line: how many were read, how many we understand, and the status values we do not. */
+export function usableMonitors(raw: unknown[], log: (line: string) => void): Monitor[] {
+  const unknown = new Set<string>();
+  const usable = (raw as Array<Partial<Monitor> | null>).filter((m): m is Monitor => {
+    const ok = !!m && typeof m.id === 'number' && typeof m.friendlyName === 'string' && typeof m.status === 'string' && KNOWN_STATUSES.has(m.status.toUpperCase());
+    if (!ok) unknown.add(String(JSON.stringify(m?.status)).slice(0, 30));
+    return ok;
+  });
+  log(`[mall-clock] monitors read=${raw.length} understood=${usable.length}${unknown.size ? ` unknown-status=${[...unknown].join(',')}` : ''}`);
+  return usable;
 }
 
 export function taipeiTime(iso: string): string {
@@ -107,11 +121,12 @@ export interface UptimeDeps {
  * a paused monitor is forgotten. A message that cannot be sent is tried again on the next tick. State is written only when it changes.
  */
 export async function runUptime(now: Date, deps: UptimeDeps): Promise<void> {
-  const monitors = await readMonitors(deps.key, deps.fetch);
-  if (!monitors) {
+  const raw = await readMonitors(deps.key, deps.fetch);
+  if (!raw) {
     deps.log('[mall-clock] UptimeRobot API did not answer; nothing reported');
     return;
   }
+  const monitors = usableMonitors(raw, deps.log);
   const outages: Outages = { ...((await deps.load()) ?? {}) };
   let changed = false;
   for (const m of monitors) {
