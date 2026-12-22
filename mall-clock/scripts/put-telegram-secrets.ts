@@ -1,6 +1,7 @@
 // Stores the two Telegram secrets of the Worker from a settings file, so that nobody has to open that file on screen.
 //   node scripts/put-telegram-secrets.ts <settings file>
-// Prints only "<NAME>: stored" or "<NAME>: NOT stored": never a value or a length, and nothing that wrangler or the file reader says.
+// Prints only "missing: <NAME>", "<NAME>: stored" or "<NAME>: NOT stored": never a value or a length, and nothing that wrangler or the file reader says.
+// A name that the file does not have stops everything before wrangler is called.
 // The file is parsed here and only the two values are used; they go to `wrangler secret put` through stdin, never on a command line.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -21,13 +22,15 @@ const wrangler: Run = (args, input = '') => {
 
 export function putSecrets(settings: string, run: Run = wrangler): { lines: string[]; ok: boolean } {
   const values = parseEnv(settings.replace(/^\uFEFF/, '')) as Record<string, string | undefined>;
+  const missing = NAMES.filter((name) => !values[name]?.trim());
+  if (missing.length) return { lines: missing.map((name) => `missing: ${name}`), ok: false };
   // The Worker must already exist: with piped input wrangler would otherwise make a new, empty one without asking.
   const reachable = run(['secret', 'list']).status === 0;
   const lines: string[] = [];
   let ok = true;
   for (const name of NAMES) {
-    const value = values[name]?.trim();
-    const stored = reachable && !!value && run(['secret', 'put', name], value).status === 0 && run(['secret', 'list']).stdout.includes(`"${name}"`);
+    const value = values[name]!.trim();
+    const stored = reachable && run(['secret', 'put', name], value).status === 0 && run(['secret', 'list']).stdout.includes(`"${name}"`);
     lines.push(`${name}: ${stored ? 'stored' : 'NOT stored'}`);
     ok &&= stored;
   }

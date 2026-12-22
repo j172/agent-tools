@@ -31,8 +31,15 @@ test('a Worker that cannot be listed gets nothing put', () => {
   assert.ok(!calls.some((c) => c.args[1] === 'put'));
 });
 
-test('a missing name or a failed put says NOT stored for that name only', () => {
-  assert.deepEqual(putSecrets('TELEGRAM_CHAT_ID=1\n', fake().run).lines, ['TELEGRAM_BOT_TOKEN: NOT stored', 'TELEGRAM_CHAT_ID: stored']);
+test('a name that is not in the file is named, and nothing at all is sent', () => {
+  for (const [text, lines] of [['TELEGRAM_CHAT_ID=1\n', ['missing: TELEGRAM_BOT_TOKEN']], ['TELEGRAM_BOT_TOKEN=\nMALL_TELEGRAM_CHAT_ID=1\n', ['missing: TELEGRAM_BOT_TOKEN', 'missing: TELEGRAM_CHAT_ID']]] as const) {
+    const { run, calls } = fake();
+    assert.deepEqual(putSecrets(text, run), { ok: false, lines });
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('a failed put says NOT stored for that name only', () => {
   const { run } = fake((args) => (args[2] === 'TELEGRAM_CHAT_ID' ? 1 : 0));
   assert.deepEqual(putSecrets(settings, run).lines, ['TELEGRAM_BOT_TOKEN: stored', 'TELEGRAM_CHAT_ID: NOT stored']);
 });
