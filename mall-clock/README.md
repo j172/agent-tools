@@ -7,6 +7,8 @@ A Cloudflare Worker with one cron trigger (`*/5 * * * *`). It runs outside our w
 | Uptime | every 5 minutes | GET the three home pages (UA `data-research-bot/1.0`, 10 s). Two failures in a row send one Telegram alert; the first 200 afterwards sends one recovery line. |
 | Digest | 00:25 and 12:25 UTC (instant), 11:20 UTC (daily) | `workflow_dispatch` of `tg-daily-digest.yml` in j172/mall. The workflow's own GitHub cron stays as the fallback; the script's sent marker stops a double send. |
 
+**The uptime check is off by default.** It runs only when the variable `UPTIME_ENABLED` is `on`; leave it unset to run the digest alone.
+
 State is kept in Workers KV and written only when a site changes state.
 
 ## Before deploying
@@ -36,4 +38,4 @@ npx wrangler secret put TELEGRAM_CHAT_ID --config wrangler.local.jsonc
 
 ## Prove the alert once
 
-Deploy once with `--var UPTIME_TEST_URL:https://mall.j172.tw/__uptime-test-dead` (a 404). Within 10 minutes there is one alert. Then deploy with `--var UPTIME_TEST_URL:https://mall.j172.tw/`: one recovery line. Then deploy without `--var`. While the variable is set, the real sites are not checked.
+With `UPTIME_ENABLED` on, deploy once with `--var UPTIME_TEST_URL:https://mall.j172.tw/__uptime-test-dead` (a 404). Within 10 minutes there is one alert. Then deploy with `--var UPTIME_TEST_URL:https://mall.j172.tw/`: one recovery line. Then deploy without `--var`. While the variable is set, the real sites are not checked.

@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
+  // "vars": { "UPTIME_ENABLED": "on" }, // uptime alerts are off unless this is set
   "kv_namespaces": [{ "binding": "STATE", "id": "YOUR_KV_NAMESPACE_ID" }],
   "triggers": { "crons": ["*/5 * * * *"] }
 }

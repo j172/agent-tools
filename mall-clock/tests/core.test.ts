@@ -136,7 +136,7 @@ test('tick: dispatches on a slot, skips without a token, and test mode probes on
     urls.push(url);
     return new Response(null, { status: url === DISPATCH_URL ? 204 : 200 });
   }) as typeof fetch;
-  const env = (extra: Partial<Env>): Env => ({ STATE: { get: async () => null, put: async () => {} }, ...extra });
+  const env = (extra: Partial<Env>): Env => ({ STATE: { get: async () => null, put: async () => {} }, UPTIME_ENABLED: 'on', ...extra });
   await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't' }), fake);
   assert.equal(urls.filter((u) => u === DISPATCH_URL).length, 1);
   assert.equal(urls.length, SITES.length + 1);
@@ -147,4 +147,7 @@ test('tick: dispatches on a slot, skips without a token, and test mode probes on
   await tick(at('11:25').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIME_TEST_URL: 'https://dead.example/' }), fake);
   assert.equal(urls.length, 1);
   assert.match(urls[0], /^https:\/\/dead\.example\//);
+  urls.length = 0;
+  await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIME_ENABLED: undefined }), fake);
+  assert.deepEqual(urls, [DISPATCH_URL], 'uptime is off by default; the digest still goes');
 });
