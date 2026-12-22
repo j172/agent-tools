@@ -1,0 +1,8 @@
+{
+  // Copy to wrangler.local.jsonc (untracked). No URL, no storage: cron triggers only.
+  "name": "mall-clock",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "triggers": { "crons": ["25 0,12 * * *", "17 11 * * *"] }
+}
