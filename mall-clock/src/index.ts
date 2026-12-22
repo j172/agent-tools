@@ -1,13 +1,12 @@
 // mall-clock: ONE cron trigger (*/5) for the site uptime check (MALL-UPTIME-ALERT-01) and the mall Telegram digest dispatch (TGDIGEST-SCHED-01).
-import { SITES, type SiteState, digestModeAt, dispatchDigest, runUptime } from './core.ts';
+import { type Outages, digestModeAt, dispatchDigest, runUptime } from './core.ts';
 
 export interface Env {
   STATE: { get(key: string, type: 'json'): Promise<unknown>; put(key: string, value: string): Promise<void> };
   GITHUB_DISPATCH_TOKEN?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
-  UPTIME_ENABLED?: string; // the uptime check runs only when this is 'on' (off by default: the digest can go live on its own)
-  UPTIME_TEST_URL?: string; // test mode: probe only this URL (used once to prove one alert and one recovery line)
+  UPTIMEROBOT_API_KEY?: string; // read-only key; the uptime relay is off until it is set
 }
 
 export async function sendTelegram(env: Env, text: string, fetchImpl: typeof fetch): Promise<boolean> {
@@ -28,17 +27,19 @@ export async function sendTelegram(env: Env, text: string, fetchImpl: typeof fet
 export async function tick(scheduledTime: number, env: Env, fetchImpl: typeof fetch = fetch, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<void> {
   const now = new Date(scheduledTime);
   const log = (line: string) => console.log(line);
-  const sites = env.UPTIME_TEST_URL ? [{ name: 'test-site', url: env.UPTIME_TEST_URL }] : SITES;
   const jobs: Array<Promise<unknown>> = [];
-  if (env.UPTIME_ENABLED === 'on') jobs.push(
-    runUptime(sites, now, {
-      fetch: fetchImpl,
-      load: async (key) => (await env.STATE.get(key, 'json')) as SiteState | null,
-      save: (key, state) => env.STATE.put(key, JSON.stringify(state)),
-      notify: (text) => sendTelegram(env, text, fetchImpl),
-      log,
-    }),
-  );
+  if (env.UPTIMEROBOT_API_KEY) {
+    jobs.push(
+      runUptime(now, {
+        key: env.UPTIMEROBOT_API_KEY,
+        fetch: fetchImpl,
+        load: async () => (await env.STATE.get('uptime:outages', 'json')) as Outages | null,
+        save: (outages) => env.STATE.put('uptime:outages', JSON.stringify(outages)),
+        notify: (text) => sendTelegram(env, text, fetchImpl),
+        log,
+      }).catch(() => log('[mall-clock] uptime relay errored')), // never blocks the digest
+    );
+  }
   const mode = digestModeAt(now);
   if (mode) {
     if (env.GITHUB_DISPATCH_TOKEN) jobs.push(dispatchDigest(mode, { token: env.GITHUB_DISPATCH_TOKEN, fetch: fetchImpl, sleep, log }));

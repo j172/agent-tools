@@ -4,12 +4,10 @@ A Cloudflare Worker with one cron trigger (`*/5 * * * *`). It runs outside our w
 
 | Job | When | What |
 |---|---|---|
-| Uptime | every 5 minutes | GET the three home pages (UA `data-research-bot/1.0`, 10 s). Two failures in a row send one Telegram alert; the first 200 afterwards sends one recovery line. |
+| Uptime relay | every 5 minutes | One read of UptimeRobot's monitor list (API v3, read-only key). A monitor turning DOWN sends one Telegram message; turning UP again sends one. Off until `UPTIMEROBOT_API_KEY` is set. |
 | Digest | 00:25 and 12:25 UTC (instant), 11:20 UTC (daily) | `workflow_dispatch` of `tg-daily-digest.yml` in j172/mall. The workflow's own GitHub cron stays as the fallback; the script's sent marker stops a double send. |
 
-**The uptime check is off by default.** It runs only when the variable `UPTIME_ENABLED` is `on`; leave it unset to run the digest alone.
-
-State is kept in Workers KV and written only when a site changes state.
+UptimeRobot stays the only monitor; this Worker does not probe any site. If UptimeRobot's API does not answer, nothing is reported. State is kept in Workers KV and written only on a change.
 
 ## Before deploying
 
@@ -36,6 +34,12 @@ npx wrangler secret put TELEGRAM_BOT_TOKEN --config wrangler.local.jsonc
 npx wrangler secret put TELEGRAM_CHAT_ID --config wrangler.local.jsonc
 ```
 
-## Prove the alert once
+## UptimeRobot key (owner; only when the relay is wanted)
 
-With `UPTIME_ENABLED` on, deploy once with `--var UPTIME_TEST_URL:https://mall.j172.tw/__uptime-test-dead` (a 404). Within 10 minutes there is one alert. Then deploy with `--var UPTIME_TEST_URL:https://mall.j172.tw/`: one recovery line. Then deploy without `--var`. While the variable is set, the real sites are not checked.
+In UptimeRobot: dashboard.uptimerobot.com/integrations, section **API**, create the **read-only** API key (not the main key). Then type it into the hidden prompt:
+
+```
+npx wrangler secret put UPTIMEROBOT_API_KEY --config wrangler.local.jsonc
+```
+
+The two Telegram secrets above are also needed for the relay. To prove it once: add a monitor in UptimeRobot for an address that answers 404, wait for one "down" message, edit it to an address that answers 200, wait for one "recovered" message, then delete the monitor.

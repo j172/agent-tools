@@ -1,11 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DISPATCH_URL, RETRY_DELAY_MS, SITES, UP, type SiteState, decide, digestModeAt, dispatchDigest, probeSite, runUptime } from '../src/core.ts';
+import { DISPATCH_URL, MONITORS_URL, RETRY_DELAY_MS, type Outages, digestModeAt, dispatchDigest, readMonitors, runUptime } from '../src/core.ts';
 import { tick, type Env } from '../src/index.ts';
 
 const at = (hhmm: string) => new Date(`2026-12-22T${hhmm}:00.000Z`);
-const answer = (status: number) => async () => new Response('x', { status });
-
 test('digest slots: three times a day, on five-minute ticks only', () => {
   assert.equal(digestModeAt(at('00:25')), 'instant');
   assert.equal(digestModeAt(at('11:20')), 'digest');
@@ -42,112 +40,92 @@ test('dispatch: main branch with the mode; one retry after 60 s on 5xx only', as
   assert.equal(calls.length, 1);
 });
 
-test('state machine: two failures alert once, then quiet, then one recovery line', () => {
-  const site = SITES[0];
-  const down = { ok: false as const, why: 'HTTP 503' };
-  const first = decide(site, UP, down, at('00:00'));
-  assert.equal(first.message, null);
-  const second = decide(site, first.next, down, at('00:05'));
-  assert.match(second.message ?? '', /mall\.j172\.tw 無法連線\n狀況：HTTP 503\n開始：2026-12-22 08:00（台灣時間）/);
-  const third = decide(site, second.next, down, at('00:10'));
-  assert.equal(third.message, null);
-  assert.deepEqual(third.next, second.next, 'nothing to write while it stays down');
-  const back = decide(site, third.next, { ok: true }, at('00:15'));
-  assert.match(back.message ?? '', /已恢復/);
-  assert.deepEqual(back.next, UP);
-  assert.equal(decide(site, UP, { ok: true }, at('00:20')).message, null);
-  assert.equal(decide(site, first.next, { ok: true }, at('00:05')).message, null, 'a single blip says nothing');
-});
+const monitor = (id: number, status: string, extra: object = {}) => ({ id, friendlyName: `site-${id}`, status, ...extra });
+const list = (...data: object[]) => (async () => new Response(JSON.stringify({ data, nextLink: null }), { status: 200 })) as unknown as typeof fetch;
 
-test('probe: non-200 and a slow answer are failures; the URL is cache-busted and uses the honest UA', async () => {
-  let seen: { url: string; ua: string } | null = null;
-  const ok = await probeSite('https://mall.j172.tw/', (async (url: string, init: RequestInit) => {
-    seen = { url, ua: (init.headers as Record<string, string>)['user-agent'] };
-    return new Response('x', { status: 200 });
-  }) as typeof fetch, at('00:00'));
-  assert.deepEqual(ok, { ok: true });
-  assert.match(seen!.url, /^https:\/\/mall\.j172\.tw\/\?uptime=\d+$/);
-  assert.equal(seen!.ua, 'data-research-bot/1.0');
-  assert.deepEqual(await probeSite('https://mall.j172.tw/', answer(503) as typeof fetch, at('00:00')), { ok: false, why: 'HTTP 503' });
-  const slow = (async (_u: string, init: RequestInit) =>
-    new Promise<Response>((_resolve, reject) => {
-      const keepAlive = setTimeout(() => {}, 1000);
-      init.signal!.addEventListener('abort', () => {
-        clearTimeout(keepAlive);
-        reject(init.signal!.reason);
-      });
-    })) as typeof fetch;
-  assert.deepEqual(await probeSite('https://mall.j172.tw/', slow, at('00:00'), 20), { ok: false, why: '逾時（超過 10 秒）' });
-});
-
-function harness(statusByHost: Record<string, number>, sendOk = () => true) {
-  const store = new Map<string, SiteState>();
+function harness(sendOk = () => true) {
+  let stored: Outages | null = null;
   const sent: string[] = [];
+  const logs: string[] = [];
   let writes = 0;
-  const step = (hhmm: string) =>
-    runUptime(SITES, at(hhmm), {
-      fetch: (async (url: string) => new Response('x', { status: statusByHost[new URL(url).hostname] ?? 200 })) as typeof fetch,
-      load: async (k) => store.get(k) ?? null,
-      save: async (k, s) => void (store.set(k, s), writes++),
+  const step = (hhmm: string, fetchImpl: typeof fetch) =>
+    runUptime(at(hhmm), {
+      key: 'k',
+      fetch: fetchImpl,
+      load: async () => stored,
+      save: async (o) => void ((stored = o), writes++),
       notify: async (t) => (sendOk() ? (sent.push(t), true) : false),
-      log: () => {},
+      log: (l) => logs.push(l),
     });
-  return { step, sent, store, writes: () => writes };
+  return { step, sent, logs, writes: () => writes };
 }
 
-test('each site is tracked separately, and healthy ticks write nothing', async () => {
-  const status: Record<string, number> = { 'health.j172.tw': 503 };
-  const h = harness(status);
-  await h.step('00:00');
-  await h.step('00:05');
-  await h.step('00:10');
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0], /health\.j172\.tw/);
-  assert.equal(h.writes(), 2);
-  status['health.j172.tw'] = 200;
-  await h.step('00:15');
-  await h.step('00:20');
-  assert.equal(h.sent.length, 2);
-  assert.equal(h.writes(), 3);
+test('the call: v3 monitor list with the read-only key as a bearer token', async () => {
+  let seen: unknown = null;
+  await readMonitors('k', (async (url: string, init: RequestInit) => {
+    seen = [url, (init.headers as Record<string, string>).authorization, init.method ?? 'GET'];
+    return new Response('{"data":[]}', { status: 200 });
+  }) as typeof fetch);
+  assert.deepEqual(seen, [MONITORS_URL, 'Bearer k', 'GET']);
 });
 
-test('an alert or recovery line that fails to send is sent on a later tick', async () => {
-  const status: Record<string, number> = { 'j172.tw': 500 };
+test('one message on the first DOWN, quiet while down, one when UP again; Taiwan time', async () => {
+  const h = harness();
+  await h.step('00:00', list(monitor(1, 'UP'), monitor(2, 'LOOKS_DOWN')));
+  assert.deepEqual([h.sent.length, h.writes()], [0, 0]);
+  await h.step('00:05', list(monitor(1, 'DOWN', { currentStateDuration: 120 }), monitor(2, 'UP')));
+  assert.equal(h.sent[0], '🔴 site-1 無法連線\n開始：2026-12-22 08:03（台灣時間）');
+  await h.step('00:10', list(monitor(1, 'DOWN'), monitor(2, 'UP')));
+  await h.step('00:15', list(monitor(1, 'LOOKS_DOWN'), monitor(2, 'UP')));
+  assert.deepEqual([h.sent.length, h.writes()], [1, 1]);
+  await h.step('00:20', list(monitor(1, 'UP'), monitor(2, 'UP')));
+  assert.match(h.sent[1], /site-1 已恢復[\s\S]*中斷起點：2026-12-22 08:03/);
+  assert.deepEqual([h.sent.length, h.writes()], [2, 2]);
+});
+
+test('UptimeRobot not answering is never reported as our site being down, and keeps the known state', async () => {
+  const h = harness();
+  await h.step('00:00', list(monitor(1, 'DOWN')));
+  const broken: Array<typeof fetch> = [
+    (async () => { throw Object.assign(new Error('x'), { name: 'TimeoutError' }); }) as unknown as typeof fetch,
+    (async () => new Response('busy', { status: 503 })) as unknown as typeof fetch,
+    (async () => new Response('', { status: 429 })) as unknown as typeof fetch,
+    (async () => new Response('<html>', { status: 200 })) as unknown as typeof fetch,
+    (async () => new Response('{"stat":"fail"}', { status: 200 })) as unknown as typeof fetch,
+  ];
+  for (const f of broken) await h.step('00:05', f);
+  assert.deepEqual([h.sent.length, h.writes()], [1, 1]);
+  assert.equal(h.logs.length, broken.length);
+  await h.step('00:35', list(monitor(1, 'DOWN')));
+  assert.equal(h.sent.length, 1, 'no second alert after the API comes back');
+});
+
+test('a message that cannot be sent is retried; a paused monitor is forgotten', async () => {
   let up = false;
-  const h = harness(status, () => up);
-  await h.step('00:00');
-  await h.step('00:05');
-  assert.equal(h.sent.length, 0);
+  const h = harness(() => up);
+  await h.step('00:00', list(monitor(1, 'DOWN')));
+  assert.equal(h.writes(), 0);
   up = true;
-  await h.step('00:10');
+  await h.step('00:05', list(monitor(1, 'DOWN')));
   assert.equal(h.sent.length, 1);
-  up = false;
-  status['j172.tw'] = 200;
-  await h.step('00:15');
-  up = true;
-  await h.step('00:20');
-  assert.equal(h.sent.length, 2);
-  assert.match(h.sent[1], /已恢復/);
+  await h.step('00:10', list(monitor(1, 'PAUSED')));
+  await h.step('00:15', list(monitor(1, 'UP')));
+  assert.equal(h.sent.length, 1);
 });
 
-test('tick: dispatches on a slot, skips without a token, and test mode probes only the test URL', async () => {
+test('tick: the relay is off until its key is set; the digest goes on its own and survives a relay error', async () => {
   const urls: string[] = [];
   const fake = (async (url: string) => {
     urls.push(url);
-    return new Response(null, { status: url === DISPATCH_URL ? 204 : 200 });
+    return url === DISPATCH_URL ? new Response(null, { status: 204 }) : new Response('{"data":[]}', { status: 200 });
   }) as typeof fetch;
-  const env = (extra: Partial<Env>): Env => ({ STATE: { get: async () => null, put: async () => {} }, UPTIME_ENABLED: 'on', ...extra });
+  const env = (extra: Partial<Env>): Env => ({ STATE: { get: async () => { throw new Error('kv'); }, put: async () => {} }, ...extra });
   await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't' }), fake);
-  assert.equal(urls.filter((u) => u === DISPATCH_URL).length, 1);
-  assert.equal(urls.length, SITES.length + 1);
+  assert.deepEqual(urls, [DISPATCH_URL]);
   urls.length = 0;
-  await tick(at('11:20').getTime(), env({}), fake);
-  assert.equal(urls.includes(DISPATCH_URL), false);
+  await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIMEROBOT_API_KEY: 'k' }), fake);
+  assert.deepEqual(urls.sort(), [MONITORS_URL, DISPATCH_URL].sort());
   urls.length = 0;
-  await tick(at('11:25').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIME_TEST_URL: 'https://dead.example/' }), fake);
-  assert.equal(urls.length, 1);
-  assert.match(urls[0], /^https:\/\/dead\.example\//);
-  urls.length = 0;
-  await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIME_ENABLED: undefined }), fake);
-  assert.deepEqual(urls, [DISPATCH_URL], 'uptime is off by default; the digest still goes');
+  await tick(at('11:25').getTime(), env({}), fake);
+  assert.deepEqual(urls, []);
 });

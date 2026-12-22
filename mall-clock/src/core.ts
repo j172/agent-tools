@@ -57,44 +57,34 @@ export async function dispatchDigest(mode: Mode, deps: DispatchDeps): Promise<bo
   }
 }
 
-export interface Site {
+// UptimeRobot API v3, GET /monitors (official spec: https://cdn.uptimerobot.com/api/openapi.yaml, read 2026-12-22). A read-only key may call it;
+// Free plan limit 10 requests a minute, this Worker makes one every 5 minutes. Status values: PAUSED, STARTED, UP, LOOKS_DOWN, DOWN.
+export const MONITORS_URL = 'https://api.uptimerobot.com/v3/monitors?limit=200';
+export const API_TIMEOUT_MS = 10_000;
+
+export interface Monitor {
+  id: number;
+  friendlyName: string;
+  status: string;
+  currentStateDuration?: number; // seconds in the current state
+}
+
+export interface Outage {
   name: string;
-  url: string;
+  since: string; // ISO
 }
+export type Outages = Record<string, Outage>; // monitor id -> the outage the owner was told about
 
-export const SITES: ReadonlyArray<Site> = [
-  { name: 'mall.j172.tw', url: 'https://mall.j172.tw/' },
-  { name: 'health.j172.tw', url: 'https://health.j172.tw/' },
-  { name: 'j172.tw', url: 'https://j172.tw/' },
-];
-
-export const PROBE_TIMEOUT_MS = 10_000;
-export const PROBE_UA = 'data-research-bot/1.0';
-export const FAILURES_TO_ALERT = 2;
-
-export interface SiteState {
-  fails: number;
-  alerted: boolean;
-  since: string | null; // ISO time of the first failed probe of the current outage
-}
-
-export const UP: SiteState = { fails: 0, alerted: false, since: null };
-
-export type Probe = { ok: true } | { ok: false; why: string };
-
-export async function probeSite(url: string, fetchImpl: typeof fetch, now: Date, timeoutMs = PROBE_TIMEOUT_MS): Promise<Probe> {
-  const target = new URL(url);
-  target.searchParams.set('uptime', String(now.getTime())); // a cached copy must not hide a dead origin
+/** The monitor list, or null when UptimeRobot does not give a usable answer. Null says nothing about our sites. */
+export async function readMonitors(key: string, fetchImpl: typeof fetch): Promise<Monitor[] | null> {
   try {
-    const res = await fetchImpl(target.toString(), {
-      headers: { 'user-agent': PROBE_UA, 'cache-control': 'no-cache' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    await res.body?.cancel();
-    return res.status === 200 ? { ok: true } : { ok: false, why: `HTTP ${res.status}` };
-  } catch (e) {
-    const name = e instanceof Error ? e.name : '';
-    return { ok: false, why: name === 'TimeoutError' || name === 'AbortError' ? '逾時（超過 10 秒）' : '連線失敗' };
+    const res = await fetchImpl(MONITORS_URL, { headers: { authorization: `Bearer ${key}`, accept: 'application/json' }, signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    if (!res.ok) return null;
+    const data = ((await res.json()) as { data?: unknown } | null)?.data;
+    if (!Array.isArray(data)) return null;
+    return data.filter((m): m is Monitor => !!m && typeof m.id === 'number' && typeof m.friendlyName === 'string' && typeof m.status === 'string');
+  } catch {
+    return null;
   }
 }
 
@@ -103,51 +93,46 @@ export function taipeiTime(iso: string): string {
   return `${t.slice(0, 10)} ${t.slice(11, 16)}（台灣時間）`;
 }
 
-/** The next state for one site, and the message to send (null = stay quiet). */
-export function decide(site: Site, prev: SiteState, probe: Probe, now: Date): { next: SiteState; message: string | null } {
-  const at = now.toISOString();
-  if (probe.ok) {
-    const message = prev.alerted ? `✅ ${site.name} 已恢復\n時間：${taipeiTime(at)}\n中斷起點：${taipeiTime(prev.since ?? at)}` : null;
-    return { next: UP, message };
-  }
-  const fails = Math.min(prev.fails + 1, FAILURES_TO_ALERT);
-  const since = prev.since ?? at;
-  if (prev.alerted || fails < FAILURES_TO_ALERT) return { next: { fails, alerted: prev.alerted, since }, message: null };
-  return { next: { fails, alerted: true, since }, message: `🔴 ${site.name} 無法連線\n狀況：${probe.why}\n開始：${taipeiTime(since)}` };
-}
-
 export interface UptimeDeps {
+  key: string;
   fetch: typeof fetch;
-  load: (key: string) => Promise<SiteState | null>;
-  save: (key: string, state: SiteState) => Promise<void>;
+  load: () => Promise<Outages | null>;
+  save: (outages: Outages) => Promise<void>;
   notify: (text: string) => Promise<boolean>;
   log: (line: string) => void;
 }
 
-const same = (a: SiteState, b: SiteState) => a.fails === b.fails && a.alerted === b.alerted && a.since === b.since;
-
 /**
- * Probe every site, each tracked on its own. The state is written only when it changes (KV free tier: few writes).
- * When a message cannot be sent the old "alerted" value is kept, so the next tick sends it again.
+ * One message when a monitor is DOWN (UptimeRobot has already confirmed it), one when it is UP again. Every other status changes nothing;
+ * a paused monitor is forgotten. A message that cannot be sent is tried again on the next tick. State is written only when it changes.
  */
-export async function runUptime(sites: ReadonlyArray<Site>, now: Date, deps: UptimeDeps): Promise<void> {
-  await Promise.all(
-    sites.map(async (site) => {
-      try {
-        const key = `uptime:${site.name}`;
-        const prev = (await deps.load(key)) ?? UP;
-        const probe = await probeSite(site.url, deps.fetch, now);
-        const { next, message } = decide(site, prev, probe, now);
-        let store = next;
-        if (message && !(await deps.notify(message))) {
-          store = { ...next, alerted: prev.alerted, since: prev.since ?? next.since, fails: next.alerted ? next.fails : prev.fails };
-          deps.log(`[mall-clock] ${site.name} message not sent, will retry`);
-        }
-        if (!same(prev, store)) await deps.save(key, store);
-        if (!probe.ok) deps.log(`[mall-clock] ${site.name} probe failed: ${probe.why}`);
-      } catch {
-        deps.log(`[mall-clock] ${site.name} check errored`);
+export async function runUptime(now: Date, deps: UptimeDeps): Promise<void> {
+  const monitors = await readMonitors(deps.key, deps.fetch);
+  if (!monitors) {
+    deps.log('[mall-clock] UptimeRobot API did not answer; nothing reported');
+    return;
+  }
+  const outages: Outages = { ...((await deps.load()) ?? {}) };
+  let changed = false;
+  for (const m of monitors) {
+    const id = String(m.id);
+    const status = m.status.toUpperCase();
+    const known = outages[id];
+    if (status === 'DOWN' && !known) {
+      const since = new Date(now.getTime() - Math.max(0, m.currentStateDuration ?? 0) * 1000).toISOString();
+      if (await deps.notify(`🔴 ${m.friendlyName} 無法連線\n開始：${taipeiTime(since)}`)) {
+        outages[id] = { name: m.friendlyName, since };
+        changed = true;
       }
-    }),
-  );
+    } else if (status === 'UP' && known) {
+      if (await deps.notify(`✅ ${m.friendlyName} 已恢復\n時間：${taipeiTime(now.toISOString())}\n中斷起點：${taipeiTime(known.since)}`)) {
+        delete outages[id];
+        changed = true;
+      }
+    } else if (status === 'PAUSED' && known) {
+      delete outages[id];
+      changed = true;
+    }
+  }
+  if (changed) await deps.save(outages);
 }
