@@ -1,5 +1,5 @@
 // mall-clock: ONE cron trigger (*/5) for the site uptime check (MALL-UPTIME-ALERT-01) and the mall Telegram digest dispatch (TGDIGEST-SCHED-01).
-import { type Outages, digestModeAt, dispatchDigest, runUptime } from './core.ts';
+import { type Delivery, type Outages, alertOncePerDay, digestModeAt, dispatchDigest, runUptime } from './core.ts';
 
 export interface Env {
   STATE: { get(key: string, type: 'json'): Promise<unknown>; put(key: string, value: string): Promise<void> };
@@ -9,7 +9,7 @@ export interface Env {
   UPTIMEROBOT_API_KEY?: string; // read-only key; the uptime relay is off until it is set
 }
 
-export async function sendTelegram(env: Env, text: string, fetchImpl: typeof fetch): Promise<boolean> {
+export async function sendTelegram(env: Env, text: string, fetchImpl: typeof fetch): Promise<Delivery> {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return false;
   try {
     const res = await fetchImpl(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -20,7 +20,7 @@ export async function sendTelegram(env: Env, text: string, fetchImpl: typeof fet
     });
     return res.ok;
   } catch {
-    return false; // the URL holds the token: never log the error
+    return 'unknown'; // no answer: it may have arrived. The URL holds the token: never log the error
   }
 }
 
@@ -28,6 +28,14 @@ export async function tick(scheduledTime: number, env: Env, fetchImpl: typeof fe
   const now = new Date(scheduledTime);
   const log = (line: string) => console.log(line);
   const jobs: Array<Promise<unknown>> = [];
+  const alert = (kind: string, text: string) =>
+    alertOncePerDay(kind, text, now, {
+      load: async () => (await env.STATE.get(`alerted:${kind}`, 'json')) as string | null,
+      save: (day) => env.STATE.put(`alerted:${kind}`, JSON.stringify(day)),
+      notify: (t) => sendTelegram(env, t, fetchImpl),
+      log,
+      sleep,
+    });
   // the relay needs its own key and both Telegram keys: without a way to tell the owner it does not even read the monitors
   if (env.UPTIMEROBOT_API_KEY && env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
     jobs.push(
@@ -38,12 +46,18 @@ export async function tick(scheduledTime: number, env: Env, fetchImpl: typeof fe
         save: (outages) => env.STATE.put('uptime:outages', JSON.stringify(outages)),
         notify: (text) => sendTelegram(env, text, fetchImpl),
         log,
+        sleep,
+        denied: (status) => alert('uptimerobot', `⚠️ mall-clock：UptimeRobot 拒絕讀取金鑰（${status}），網站中斷目前不會通知。`),
       }).catch(() => log('[mall-clock] uptime relay errored')), // never blocks the digest
     );
   }
   const mode = digestModeAt(now);
   if (mode) {
-    if (env.GITHUB_DISPATCH_TOKEN) jobs.push(dispatchDigest(mode, { token: env.GITHUB_DISPATCH_TOKEN, fetch: fetchImpl, sleep, log }));
+    if (env.GITHUB_DISPATCH_TOKEN) jobs.push(
+      dispatchDigest(mode, { token: env.GITHUB_DISPATCH_TOKEN, fetch: fetchImpl, sleep, log }).then((ok) =>
+        ok ? undefined : alert('digest', '⚠️ mall-clock：無法啟動 mall 的 Telegram 摘要（GitHub 呼叫失敗），備援排程仍會執行。'),
+      ),
+    );
     else log(`[mall-clock] dispatch mode=${mode} skipped: GITHUB_DISPATCH_TOKEN is not set`);
   }
   await Promise.all(jobs);

@@ -114,7 +114,7 @@ test('a message that cannot be sent is retried; a paused monitor is forgotten', 
   let up = false;
   const h = harness(() => up);
   await h.step('00:00', list(monitor(1, 'DOWN')));
-  assert.equal(h.writes(), 0);
+  assert.equal(h.writes(), 2); // written before sending, taken back when Telegram refused
   up = true;
   await h.step('00:05', list(monitor(1, 'DOWN')));
   assert.equal(h.sent.length, 1);

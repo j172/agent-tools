@@ -9,6 +9,10 @@ A Cloudflare Worker with one cron trigger (`*/5 * * * *`). It runs outside our w
 
 UptimeRobot stays the only monitor; this Worker does not probe any site. If UptimeRobot's API does not answer, nothing is reported. State is kept in Workers KV and written only on a change.
 
+**Alerts never repeat every run:** the state is written before a message goes out. KV write failed: nothing is sent, tried again. Telegram refused: tried again. No answer: counted as sent, and logged. A refused UptimeRobot key or a failed digest start sends one Telegram message a day.
+
+**Token rights for deploying (Cloudflare docs, read by SA2 on 2026-12-22; not tested):** Workers, product level **Admin** for the first deploy (later deploys: Editor for mall-clock), **Workers KV Storage: Edit**, one account, no zone rights; set `CLOUDFLARE_ACCOUNT_ID` so wrangler does not have to look it up.
+
 ## Before deploying
 
 Count the account's cron triggers (Free plan: 5). This Worker uses 1.

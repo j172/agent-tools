@@ -76,9 +76,10 @@ export interface Outage {
 export type Outages = Record<string, Outage>; // monitor id -> the outage the owner was told about
 
 /** The monitor list, or null when UptimeRobot does not give a usable answer. Null says nothing about our sites. */
-export async function readMonitors(key: string, fetchImpl: typeof fetch): Promise<Monitor[] | null> {
+export async function readMonitors(key: string, fetchImpl: typeof fetch, onStatus?: (status: number) => void): Promise<Monitor[] | null> {
   try {
     const res = await fetchImpl(MONITORS_URL, { headers: { authorization: `Bearer ${key}`, accept: 'application/json' }, signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    onStatus?.(res.status);
     if (!res.ok) return null;
     const data = ((await res.json()) as { data?: unknown } | null)?.data;
     if (!Array.isArray(data)) return null;
@@ -107,47 +108,105 @@ export function taipeiTime(iso: string): string {
   return `${t.slice(0, 10)} ${t.slice(11, 16)}（台灣時間）`;
 }
 
+/** true: Telegram took it. false: Telegram clearly refused. 'unknown': no answer, it may have been delivered. */
+export type Delivery = boolean | 'unknown';
+
+/** KV allows one write a second on a key: a second write to the same key waits this long. */
+export const KV_WRITE_GAP_MS = 1_100;
+
+export const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export interface AlertDeps {
+  load: () => Promise<string | null>;
+  save: (day: string) => Promise<void>;
+  notify: (text: string) => Promise<Delivery>;
+  log: (line: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** A problem of this Worker itself: at most one message a day (Taiwan date). The day is written before sending, so it never repeats every tick. */
+export async function alertOncePerDay(kind: string, text: string, now: Date, deps: AlertDeps): Promise<void> {
+  const day = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+  try {
+    if ((await deps.load()) === day) return;
+    await deps.save(day);
+  } catch {
+    deps.log(`[mall-clock] ${kind}: state not available, message not sent; next time tries again`);
+    return;
+  }
+  const result = await deps.notify(text);
+  if (result === 'unknown') deps.log(`[mall-clock] ${kind}: no answer from Telegram, counted as sent`);
+  if (result !== false) return;
+  await (deps.sleep ?? pause)(KV_WRITE_GAP_MS);
+  await deps.save('').catch(() => deps.log(`[mall-clock] ${kind}: Telegram refused and the state could not be taken back; today's message is lost`));
+}
+
 export interface UptimeDeps {
   key: string;
   fetch: typeof fetch;
   load: () => Promise<Outages | null>;
   save: (outages: Outages) => Promise<void>;
-  notify: (text: string) => Promise<boolean>;
+  notify: (text: string) => Promise<Delivery>;
   log: (line: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+  /** UptimeRobot refused the key (401/403): the monitors are not being watched */
+  denied?: (status: number) => Promise<void>;
 }
 
 /**
  * One message when a monitor is DOWN (UptimeRobot has already confirmed it), one when it is UP again. Every other status changes nothing;
- * a paused monitor is forgotten. A message that cannot be sent is tried again on the next tick. State is written only when it changes.
+ * a paused monitor is forgotten. The state is written BEFORE the message goes out, so a failed write or a lost answer never repeats an alert
+ * every tick: write failed = nothing sent, tried again; Telegram refused = state taken back, tried again; no answer = counted as sent (logged).
  */
 export async function runUptime(now: Date, deps: UptimeDeps): Promise<void> {
-  const raw = await readMonitors(deps.key, deps.fetch);
+  let status = 0;
+  const raw = await readMonitors(deps.key, deps.fetch, (s) => void (status = s));
   if (!raw) {
-    deps.log('[mall-clock] UptimeRobot API did not answer; nothing reported');
+    if (status === 401 || status === 403) {
+      deps.log(`[mall-clock] UptimeRobot refused the key (${status}); the monitors are not being watched`);
+      await deps.denied?.(status);
+    } else deps.log('[mall-clock] UptimeRobot API did not answer; nothing reported');
     return;
   }
   const monitors = usableMonitors(raw, deps.log);
   const outages: Outages = { ...((await deps.load()) ?? {}) };
   let changed = false;
+  const messages: Array<{ id: string; text: string; before: Outage | undefined }> = [];
   for (const m of monitors) {
     const id = String(m.id);
     const status = m.status.toUpperCase();
     const known = outages[id];
     if (status === 'DOWN' && !known) {
       const since = new Date(now.getTime() - Math.max(0, m.currentStateDuration ?? 0) * 1000).toISOString();
-      if (await deps.notify(`🔴 ${m.friendlyName} 無法連線\n開始：${taipeiTime(since)}`)) {
-        outages[id] = { name: m.friendlyName, since };
-        changed = true;
-      }
+      outages[id] = { name: m.friendlyName, since };
+      messages.push({ id, text: `🔴 ${m.friendlyName} 無法連線\n開始：${taipeiTime(since)}`, before: known });
+      changed = true;
     } else if (status === 'UP' && known) {
-      if (await deps.notify(`✅ ${m.friendlyName} 已恢復\n時間：${taipeiTime(now.toISOString())}\n中斷起點：${taipeiTime(known.since)}`)) {
-        delete outages[id];
-        changed = true;
-      }
+      delete outages[id];
+      messages.push({ id, text: `✅ ${m.friendlyName} 已恢復\n時間：${taipeiTime(now.toISOString())}\n中斷起點：${taipeiTime(known.since)}`, before: known });
+      changed = true;
     } else if (status === 'PAUSED' && known) {
       delete outages[id];
       changed = true;
     }
   }
-  if (changed) await deps.save(outages);
+  if (!changed) return;
+  try {
+    await deps.save({ ...outages });
+  } catch {
+    deps.log('[mall-clock] state write failed; nothing sent, the next run tries again');
+    return;
+  }
+  const refused: string[] = [];
+  for (const msg of messages) {
+    const result = await deps.notify(msg.text);
+    if (result === 'unknown') deps.log(`[mall-clock] no answer from Telegram for monitor ${msg.id}, counted as sent`);
+    if (result !== false) continue;
+    refused.push(msg.id);
+    if (msg.before) outages[msg.id] = msg.before;
+    else delete outages[msg.id];
+  }
+  if (!refused.length) return;
+  await (deps.sleep ?? pause)(KV_WRITE_GAP_MS);
+  await deps.save({ ...outages }).catch(() => deps.log(`[mall-clock] Telegram refused and the state could not be taken back; alert lost for monitor ${refused.join(',')}`));
 }
