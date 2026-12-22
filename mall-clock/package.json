@@ -1,0 +1,20 @@
+{
+  "name": "mall-clock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker cron: site uptime alerts and the mall Telegram digest dispatch",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy --config wrangler.local.jsonc"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "wrangler": "^4"
+  }
+}
