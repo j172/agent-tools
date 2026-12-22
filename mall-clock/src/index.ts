@@ -28,7 +28,8 @@ export async function tick(scheduledTime: number, env: Env, fetchImpl: typeof fe
   const now = new Date(scheduledTime);
   const log = (line: string) => console.log(line);
   const jobs: Array<Promise<unknown>> = [];
-  if (env.UPTIMEROBOT_API_KEY) {
+  // the relay needs its own key and both Telegram keys: without a way to tell the owner it does not even read the monitors
+  if (env.UPTIMEROBOT_API_KEY && env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
     jobs.push(
       runUptime(now, {
         key: env.UPTIMEROBOT_API_KEY,

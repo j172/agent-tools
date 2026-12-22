@@ -133,7 +133,7 @@ test('tick: the relay is off until its key is set; the digest goes on its own an
   await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't' }), fake);
   assert.deepEqual(urls, [DISPATCH_URL]);
   urls.length = 0;
-  await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIMEROBOT_API_KEY: 'k' }), fake);
+  await tick(at('11:20').getTime(), env({ GITHUB_DISPATCH_TOKEN: 't', UPTIMEROBOT_API_KEY: 'k', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: 'c' }), fake);
   assert.deepEqual(urls.sort(), [MONITORS_URL, DISPATCH_URL].sort());
   urls.length = 0;
   await tick(at('11:25').getTime(), env({}), fake);

@@ -18,6 +18,8 @@ Count the account's cron triggers (Free plan: 5). This Worker uses 1.
 1. `npx wrangler kv namespace create STATE`, then copy `wrangler.example.jsonc` to `wrangler.local.jsonc` and put the id in it.
 2. `npm install && npm test && npm run typecheck && npm run deploy`
 
+**Off until the owner says go:** the example config has `"crons": []`, so a deployed Worker with its secrets stored never runs. To turn it on, set `"crons": ["*/5 * * * *"]` in `wrangler.local.jsonc` and deploy again; `[]` turns it off. A job whose key is missing does nothing.
+
 ## Secrets (owner; type each value into the hidden prompt, never into chat or a file)
 
 Create a fine-grained GitHub token first: GitHub > Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate. Repository access: only `j172/mall`. Permissions: **Actions: Read and write**, nothing else.
