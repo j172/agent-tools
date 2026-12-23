@@ -24,6 +24,24 @@ test('global rules apply without any config', () => {
     assert.equal(bash(c, ctx), null, c);
 });
 
+test('checkout of named paths below .scratch/ passes; every wider checkout stays refused', () => {
+  for (const c of [
+    'git checkout -- .scratch/a/issues/01.md',
+    'git checkout origin/main -- .scratch/a/01.md .scratch/b-2/02.md',
+    'git -C C:/work/p-wt/pg1 checkout origin/main -- .scratch/a',
+    'git checkout -- .scratch/a/01.md && git status',
+  ]) assert.equal(bash(c), null, c);
+  for (const c of [
+    'git checkout -- .scratch/a/01.md\ngit status', // line ends become spaces before the check: stays refused, use && or a call of its own
+    'git checkout .', 'git checkout -- .', 'git checkout -- . .scratch/a', 'git checkout -- .scratch/a .', 'git checkout origin/main -- .',
+    'git checkout -- ./', 'git checkout -- ./src', 'git checkout -- ..', 'git checkout -- .github/x.yml', 'git checkout -- .scratch/a .github/x.yml',
+    'git checkout -- .scratch', 'git checkout -- .scratch/', 'git checkout -- .scratch/.', 'git checkout -- .scratch//', 'git checkout -- .scratch/*',
+    'git checkout -- .scratch/..', 'git checkout -- .scratch/a/../..', 'git checkout -- .scratch/../src', 'git checkout -- .scratchy/a', 'git checkout -- .scratch/a$(x)',
+    'git checkout -f -- .scratch/a', 'git checkout --force -- .scratch/a', 'git checkout -- .scratch/a && git checkout .', 'git checkout -- .scratch/a\ngit checkout -- .',
+    'git restore .',
+  ]) assert.ok(bash(c), c);
+});
+
 test('push to a protected branch and PR merge: blocked except allowed dirs, only inside a configured checkout', () => {
   for (const c of ['git push origin main', 'git push origin HEAD:main', 'git push --all', 'gh pr merge 5', 'gh api repos/o/r/pulls/5/merge -X PUT'])
     assert.ok(bash(c), c);
