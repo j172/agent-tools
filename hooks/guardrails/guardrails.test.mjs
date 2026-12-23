@@ -30,9 +30,9 @@ test('checkout of named paths below .scratch/ passes; every wider checkout stays
     'git checkout origin/main -- .scratch/a/01.md .scratch/b-2/02.md',
     'git -C C:/work/p-wt/pg1 checkout origin/main -- .scratch/a',
     'git checkout -- .scratch/a/01.md && git status',
+    'git checkout -- .scratch/a/01.md\ngit status',
   ]) assert.equal(bash(c), null, c);
   for (const c of [
-    'git checkout -- .scratch/a/01.md\ngit status', // line ends become spaces before the check: stays refused, use && or a call of its own
     'git checkout .', 'git checkout -- .', 'git checkout -- . .scratch/a', 'git checkout -- .scratch/a .', 'git checkout origin/main -- .',
     'git checkout -- ./', 'git checkout -- ./src', 'git checkout -- ..', 'git checkout -- .github/x.yml', 'git checkout -- .scratch/a .github/x.yml',
     'git checkout -- .scratch', 'git checkout -- .scratch/', 'git checkout -- .scratch/.', 'git checkout -- .scratch//', 'git checkout -- .scratch/*',
@@ -53,6 +53,17 @@ test('a redirect inside a command hides nothing behind it, and bundled short for
     'git status 2>&1 | tail -5', 'git push origin feat/x 2>&1 | tail -f', 'git push origin main2 2>&1', 'git checkout feat/x &>log && node -f .', 'git checkout -b feat/x origin/main 2>&1',
     'git checkout -q feat/x', 'git switch -c feat/x 2>&1', 'git clean -n 2>&1', 'git worktree remove ../x 2>&1 | cat',
   ]) assert.equal(bash(c), null, c);
+});
+
+test('a line end ends a command, but not inside quotes or after a continuation sign', () => {
+  for (const c of [
+    'git checkout -q feat/x\nrm -rf .next', 'git checkout feat/x\r\ntar -xzf a.tgz', 'git checkout feat/x 2>&1\nls .', 'git push origin feat/x 2>&1\ntail -f log',
+    'git push -u origin feat/x 2>&1\ngh pr create --base main --fill', 'git commit -m "a\nb"\ngit push origin feat/x\ntail -f log',
+  ]) assert.equal(bash(c), null, c);
+  for (const c of [
+    'git push origin feat/x \\\n  --force', 'git push origin feat/x `\n  --force', 'git checkout \\\r\n .', 'git push -o "a\nb" --force', "git push -o 'a\nb' origin main",
+    'git status\ngit checkout .', 'git status\ngit reset --hard', 'echo hi\ncat .env', 'git commit -m "a\nb"\ngit push -f',
+  ]) assert.ok(bash(c), c);
 });
 
 test('push to a protected branch and PR merge: blocked except allowed dirs, only inside a configured checkout', () => {

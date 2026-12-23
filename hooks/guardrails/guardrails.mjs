@@ -242,7 +242,9 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const cmd = String(toolInput.command ?? '');
   if (!cmd) return null;
   // The "&" or "|" of a redirect (&>, >&, <&, >|) does not end a command: without it the rules below see the whole argument list.
-  const c = cmd.replace(/&>>?|>>?&|<&|>\|/g, ' > ').replace(/\s+/g, ' ');
+  // A line end does end one, unless it is quoted or continued with \ or `.
+  const lines = cmd.replace(/"(?:\\[^]|[^"\\])*"|'[^']*'|(?<![\\`]\r?)\r?\n/g, (m) => (/^["']/.test(m) ? m : ' ; '));
+  const c = lines.replace(/&>>?|>>?&|<&|>\|/g, ' > ').replace(/\s+/g, ' ');
   const fullDir = norm(ctx.projectDir ?? ctx.cwd ?? '');
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
