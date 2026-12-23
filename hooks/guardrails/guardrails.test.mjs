@@ -38,6 +38,7 @@ test('checkout of named paths below .scratch/ passes; every wider checkout stays
     'git checkout -- .scratch', 'git checkout -- .scratch/', 'git checkout -- .scratch/.', 'git checkout -- .scratch//', 'git checkout -- .scratch/*',
     'git checkout -- .scratch/..', 'git checkout -- .scratch/a/../..', 'git checkout -- .scratch/../src', 'git checkout -- .scratchy/a', 'git checkout -- .scratch/a$(x)',
     'git checkout -f -- .scratch/a', 'git checkout --force -- .scratch/a', 'git checkout -- .scratch/a && git checkout .', 'git checkout -- .scratch/a\ngit checkout -- .',
+    'git checkout -- .scratch/a &>x .', 'git checkout -- .scratch/a >x .', 'git checkout -- .scratch/a 2>&1 .', // a redirect does not end the command (SA4)
     'git restore .',
   ]) assert.ok(bash(c), c);
 });
