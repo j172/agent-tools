@@ -241,7 +241,8 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (t !== 'Bash' && t !== 'PowerShell') return null;
   const cmd = String(toolInput.command ?? '');
   if (!cmd) return null;
-  const c = cmd.replace(/\s+/g, ' ');
+  // The "&" or "|" of a redirect (&>, >&, <&, >|) does not end a command: without it the rules below see the whole argument list.
+  const c = cmd.replace(/&>>?|>>?&|<&|>\|/g, ' > ').replace(/\s+/g, ' ');
   const fullDir = norm(ctx.projectDir ?? ctx.cwd ?? '');
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
@@ -266,8 +267,8 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (git(String.raw`branch\b[^;&|]*(?:\s-[a-zA-Z]*D[a-zA-Z]*\b|--delete\s+--force|--force\s+--delete)`)) return `git branch -D force-deletes a branch. Send ${cfg.escalateTo} a candidate list instead.`;
   // `checkout -- <path starting with a dot>` is refused, except when every path is a named file or folder below .scratch/ (no "..", no glob, not .scratch/ itself).
   const scratchPath = String.raw`\.scratch\/\w(?:(?!\.\.)[\w.\/-])*`;
-  if (git(String.raw`checkout\b[^;&|]*(?:\s-f\b|--force\b|\s--\s+(?!${scratchPath}(?:\s+${scratchPath})*\s*(?:$|;|\||&&))\.|\s\.(?:\s|$))`) || git(String.raw`restore\b[^;&|]*(?:\s\.(?:\s|$)|--source\b[^;&|]*\s\.(?:\s|$))`)) return 'checkout -f / checkout . / restore . discard working-tree changes.';
-  if (git(String.raw`switch\b[^;&|]*(?:\s-f\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
+  if (git(String.raw`checkout\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|\s--\s+(?!${scratchPath}(?:\s+${scratchPath})*\s*(?:$|;|\||&&))\.|\s\.(?:\s|$))`) || git(String.raw`restore\b[^;&|]*(?:\s\.(?:\s|$)|--source\b[^;&|]*\s\.(?:\s|$))`)) return 'checkout -f / checkout . / restore . discard working-tree changes.';
+  if (git(String.raw`switch\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
 
   const linked = linkedInstall(cmd, ctx.cwd ?? ctx.projectDir);
   if (linked) return `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune or recursive delete here empties them for every worktree (LINKED-INSTALL-01). Remove the link first with: cmd /c rmdir <tree>\\node_modules`;

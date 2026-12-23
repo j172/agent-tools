@@ -43,6 +43,18 @@ test('checkout of named paths below .scratch/ passes; every wider checkout stays
   ]) assert.ok(bash(c), c);
 });
 
+test('a redirect inside a command hides nothing behind it, and bundled short force flags count', () => {
+  for (const c of [
+    'git checkout &>x .', 'git checkout 2>&1 .', 'git checkout >&x .', 'git checkout >|x .', 'git restore &>x .', 'git reset &>x --hard', 'git clean 2>&1 -fd',
+    'git push &>x --force', 'git push 2>&1 origin main', 'git push origin main>&2', 'git branch &>>x -D y', 'git worktree remove 2>&1 --force y', 'git switch &>x -f y',
+    'git checkout -qf x', 'git checkout -qf -- .scratch/a', 'git checkout -fq -- .scratch/a', 'git switch -qf x',
+  ]) assert.ok(bash(c), c);
+  for (const c of [
+    'git status 2>&1 | tail -5', 'git push origin feat/x 2>&1 | tail -f', 'git push origin main2 2>&1', 'git checkout feat/x &>log && node -f .', 'git checkout -b feat/x origin/main 2>&1',
+    'git checkout -q feat/x', 'git switch -c feat/x 2>&1', 'git clean -n 2>&1', 'git worktree remove ../x 2>&1 | cat',
+  ]) assert.equal(bash(c), null, c);
+});
+
 test('push to a protected branch and PR merge: blocked except allowed dirs, only inside a configured checkout', () => {
   for (const c of ['git push origin main', 'git push origin HEAD:main', 'git push --all', 'gh pr merge 5', 'gh api repos/o/r/pulls/5/merge -X PUT'])
     assert.ok(bash(c), c);
