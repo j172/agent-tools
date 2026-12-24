@@ -30,3 +30,13 @@ test('the hook itself stops the call with exit code 2', () => {
   assert.equal(run('git push --no-verify').status, 2);
   assert.equal(run('git push origin lane').status, 0);
 });
+
+test('allowed: text bodies that mention it (heredoc, here-string); refused: a real one beside such a text', () => {
+  for (const c of [
+    "cat > note.md <<'EOF'\nThe guard stops\ngit commit --no-verify\nand git push --no-verify\nEOF", "git commit -F - <<'EOF'\nfix: guard\n\ngit commit --no-verify is refused\nEOF", "gh pr create --title x --body-file - <<'EOF'\ngit push --no-verify\nEOF\ngit push origin lane",
+    "git commit -m @'\nit doesn't allow\ngit push --no-verify; ever\n'@", 'git commit -m @"\r\nsays "git push --no-verify"\r\n"@', "cat <<-EOF > a.md\n\tgit commit -n\n\tEOF", "cat > empty.md <<EOF\nEOF",
+  ]) assert.equal(skipsGitHooks(c), false, c);
+  for (const c of [
+    "git commit --no-verify -F - <<'EOF'\ntext\nEOF", "git commit -F - <<'EOF' --no-verify\ntext\nEOF", "cat > a <<'EOF' && git commit -n -m x\ntext\nEOF", "cat > a <<'EOF'\ntext\nEOF\ngit push --no-verify", "git commit -m @'\nit's text\n'@ --no-verify",
+  ]) assert.equal(skipsGitHooks(c), true, c);
+});

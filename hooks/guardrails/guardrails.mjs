@@ -245,7 +245,10 @@ const SHORT_WITH_VALUE = 'mFCct'; // git commit: the rest of the word, or the ne
 /** True for git commit --no-verify (also -n, alone or in a group such as -nm, and git's shortened spellings) and git push --no-verify. */
 export function skipsGitHooks(command, depth = 0) {
   const cmds = [[]];
-  for (const w of shellWords(command)) { if (w === null) cmds.push([]); else cmds.at(-1).push(w); }
+  // Text bodies are not commands: heredocs (the rest of the opening line stays, it can hold one) and PowerShell here-strings.
+  const code = String(command ?? '').replace(/\r\n/g, '\n')
+    .replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=\n|\)|$)/g, ' $3\n').replace(/@(['"])\n[\s\S]*?\n\1@/g, ' X ');
+  for (const w of shellWords(code)) { if (w === null) cmds.push([]); else cmds.at(-1).push(w); }
   for (const w of cmds) {
     // a command handed to another shell: bash -c "...", pwsh -Command "...", cmd /c ...
     const sh = w.findIndex((x) => /(?:^|[\\/])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?$/i.test(x));
