@@ -31,7 +31,7 @@ Patterns are JavaScript regular expressions. A leading `~/` means your home fold
 
 ## What it can do on your machine
 
-The plugin runs as a trusted worker with your user's access. It runs **the commands your config names** (without a shell of its own; on Windows, commands that are not `.exe` files start through `cmd.exe`), runs `gh` for sites with a `repo`, reads the files your config names, and keeps the last snapshot in the plugin's own Orca storage; it writes no file of its own. Treat the config file like a script: only you should be able to change it. Do not point it at files that hold secrets.
+The plugin runs as a trusted worker with your user's access. It runs **the commands your config names** (without a shell; on Windows only batch files such as `.cmd` go through `cmd.exe`, and a command for one is refused, with a line on the panel, if it holds `& | < > ^ % ! " ( )` or a line break), runs `gh` for sites with a `repo`, reads the files your config names, and keeps the last snapshot in the plugin's own Orca storage; it writes no file of its own. Treat the config file like a script: only you should be able to change it. Do not point it at files that hold secrets.
 
 ## Develop
 

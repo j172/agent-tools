@@ -1,10 +1,10 @@
 // Pure helpers and the config file only: tests never run the configured commands.
 import { assert, test } from 'orca/testing'
-import { writeFileSync } from 'node:fs'
+import { writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expandHome, loadConfig } from './config'
-import { agentStates, answerWithin, atPath, countDeploys, countQueue, itemsAt, localTime, meterFromLog, metersFromJson, parseInbox, parseJob, asSnapshot, snapshot } from './worker'
+import { agentStates, answerWithin, atPath, countDeploys, countQueue, itemsAt, localTime, meterFromLog, metersFromJson, parseInbox, parseJob, asSnapshot, run, snapshot } from './worker'
 
 const temp = (name: string, text: string) => {
   const file = join(tmpdir(), 'status-board-test-' + process.pid + '-' + name)
@@ -82,4 +82,29 @@ test('a slow snapshot is answered with the fallback and a missing or damaged cac
   assert.equal(asSnapshot({ at: 'x', sites: 1 }), null)
   const good = { at: 'x', sites: [], lanes: [], meters: [], jobs: [], errors: [] }
   assert.equal(asSnapshot(good), good)
+})
+
+test('an argument with > stays one argument and writes no file', async () => {
+  const name = join(tmpdir(), 'board-must-not-exist-' + Date.now())
+  const arg = 'a>' + name + '|c&d'
+  assert.equal(await run(['node', '-e', 'process.stdout.write(process.argv[1])', arg]), arg)
+  assert.equal(existsSync(name), false)
+})
+
+test('on Windows a batch file still starts, and refuses what cmd.exe would read', async () => {
+  if (process.platform !== 'win32') return
+  const dir = mkdtempSync(join(tmpdir(), 'board-'))
+  writeFileSync(join(dir, 'boardecho.cmd'), '@echo %1\r\n')
+  const path = process.env.PATH
+  process.env.PATH = dir + ';' + path
+  try {
+    assert.equal((await run([join(dir, 'boardecho.cmd'), 'plain'])).trim(), 'plain')
+    assert.equal((await run(['boardecho', 'plain'])).trim(), 'plain')
+    for (const bad of ['a>b', 'a&b', 'a|b', '%X%', 'a^b', 'a!b', 'a"b', '(a)', 'a\nb']) {
+      await assert.rejects(run(['boardecho', bad]), /batch file cannot be given/)
+    }
+  } finally {
+    process.env.PATH = path
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -7,15 +7,26 @@ import { join } from 'node:path'
 import { configPath, expandHome, loadConfig, type Config } from './config'
 import type { Inbox, Job, Lane, Meter, SiteStatus, Snapshot } from './protocol'
 
+/** A command this plugin will not start; the message is shown on the panel. */
+class Refused extends Error {}
+const why = (e: unknown): string => (e instanceof Refused ? ' (' + e.message + ')' : '')
+
 /** Runs a configured command without a shell; "~/" arguments are expanded. */
-function run(command: string[], timeoutMs = 20000): Promise<string> {
+export function run(command: string[], timeoutMs = 20000): Promise<string> {
   const [cmd, ...args] = command.map((a) => expandHome(a))
-  // Windows starts .cmd and .bat files (and names that resolve to them) only through cmd.exe.
-  const viaCmd = process.platform === 'win32' && !/\.exe$/i.test(cmd)
+  const options = { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' as const }
   return new Promise((resolve, reject) => {
-    execFile(viaCmd ? 'cmd.exe' : cmd, viaCmd ? ['/d', '/c', cmd, ...args] : args,
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => (err ? reject(err) : resolve(String(stdout))))
+    const finish = (err: Error | null, stdout: string) => (err ? reject(err) : resolve(stdout))
+    // Windows runs batch files only through cmd.exe, which reads these characters itself: refuse them there.
+    const viaCmd = () => {
+      if ([cmd, ...args].some((a) => /[&|<>^%!"()\r\n]/.test(a))) {
+        reject(new Refused('a batch file cannot be given & | < > ^ % ! " ( ) or line breaks'))
+      } else execFile('cmd.exe', ['/d', '/c', cmd, ...args], options, finish)
+    }
+    if (process.platform !== 'win32') execFile(cmd, args, options, finish)
+    else if (/\.(cmd|bat)$/i.test(cmd)) viaCmd()
+    // Only "not found" falls back, so a command that fails is never run twice.
+    else execFile(cmd, args, options, (err, stdout) => ((err?.code as unknown) === 'ENOENT' ? viaCmd() : finish(err, stdout)))
   })
 }
 
@@ -144,7 +155,7 @@ async function sites(config: Config, date: string, offset: number, errors: strin
     if (site.repo) {
       try {
         out.openPrs = Number((await run(['gh', 'pr', 'list', '-R', site.repo, '--state', 'open', '--limit', '200', '--json', 'number', '-q', 'length'])).trim())
-      } catch { out.openPrs = null; errors.push(site.name + ': open pull requests could not be read') }
+      } catch (e) { out.openPrs = null; errors.push(site.name + ': open pull requests could not be read' + why(e)) }
     }
     const d = site.deploys
     if (!d) return out
@@ -158,7 +169,7 @@ async function sites(config: Config, date: string, offset: number, errors: strin
         const rows = JSON.parse(await run(['gh', 'run', 'list', '-R', site.repo, '--workflow', d.workflow, '--limit', '30', '--json', 'createdAt,conclusion'])) as { createdAt: string; conclusion: string }[]
         out.deploysToday = rows.filter((r) => r.conclusion === 'success' && localTime(new Date(r.createdAt), offset).startsWith(date)).length
       }
-    } catch { out.deploysToday = null; errors.push(site.name + ': deploys could not be read') }
+    } catch (e) { out.deploysToday = null; errors.push(site.name + ': deploys could not be read' + why(e)) }
     return out
   }))
 }
@@ -167,8 +178,8 @@ async function processLines(config: Config, errors: string[]): Promise<string | 
   if (!config.processList) return null
   try {
     return await run(config.processList.command)
-  } catch {
-    errors.push('process list could not be read')
+  } catch (e) {
+    errors.push('process list could not be read' + why(e))
     return null
   }
 }
@@ -179,7 +190,7 @@ async function lanes(config: Config, processes: string | null, errors: string[])
   let states: Map<string, boolean> | null = null
   if (c.agentList) {
     try { states = agentStates(await run(c.agentList.command, 15000), c.agentList) }
-    catch { errors.push('agent list could not be read') }
+    catch (e) { errors.push('agent list could not be read' + why(e)) }
   }
   const lanePattern = config.processList?.lanePattern
   const byProcess = processes !== null && lanePattern
@@ -204,15 +215,16 @@ async function lanes(config: Config, processes: string | null, errors: string[])
 
 async function meters(config: Config, errors: string[]): Promise<Meter[]> {
   const all = await Promise.all((config.usage ?? []).map(async (source): Promise<Meter[]> => {
-    try {
+    let refused = ''
+  try {
       if (source.log) {
         const m = meterFromLog(source.name, read(source.log.file), source.log.pattern)
         if (m) return [m]
       } else if (source.command) {
         return metersFromJson(source, JSON.parse(await run(source.command)))
       } else return []
-    } catch { /* reported below */ }
-    errors.push(source.name + ': usage could not be read')
+    } catch (e) { refused = why(e) /* reported below */ }
+    errors.push(source.name + ': usage could not be read' + refused)
     return [{ name: source.name, usedPercent: null, resetsAt: '' }]
   }))
   return all.flat()
