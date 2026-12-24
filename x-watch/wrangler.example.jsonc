@@ -1,0 +1,16 @@
+{
+  // Copy to wrangler.local.jsonc (untracked); fill in the KV namespace id and your accounts.
+  "name": "x-watch",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "kv_namespaces": [{ "binding": "STATE", "id": "<id>" }],
+  "vars": {
+    "MODEL": "grok-4.3",
+    "POSTS_PER_DAY": 200,
+    "USD_PER_DAY": 1,
+    "GROUPS": [{ "name": "example", "handles": ["SpaceX"] }]
+  },
+  // UTC. Empty = off. Example: four times a day.
+  "triggers": { "crons": [] }
+}
