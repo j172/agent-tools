@@ -1,4 +1,4 @@
-import { blocked, buildRequest, freshDay, readPosts, useOf, type DayUse, type Group, type Post } from './core.ts';
+import { blocked, book, buildRequest, CALL_USD, freshDay, readPosts, useOf, type DayUse, type Group, type Post } from './core.ts';
 
 export interface Env {
   STATE: { get(key: string): Promise<string | null>; put(key: string, value: string, o?: { expirationTtl?: number }): Promise<void> };
@@ -26,6 +26,7 @@ export async function round(env: Env, now = Date.now(), call: typeof fetch = fet
     const stop = !env.XAI_API_KEY ? 'no key stored' : blocked(use, { postsPerDay: env.POSTS_PER_DAY, usdPerDay: env.USD_PER_DAY });
     if (stop) { run.note = stop; continue; }
     const t0 = Date.now();
+    let billed = false;
     try {
       const res = await call('https://api.x.ai/v1/responses', {
         method: 'POST', signal: AbortSignal.timeout(240000),
@@ -37,12 +38,13 @@ export async function round(env: Env, now = Date.now(), call: typeof fetch = fet
         const answer = await res.json();
         const cost = useOf(answer);
         run.usd = cost.usd; run.fetched = cost.fetched;
-        use.usd += cost.usd; use.posts += cost.fetched;
+        book(use, cost.usd, cost.fetched); billed = true;
         const r = readPosts(answer, g, since, now);
         run.posts = r.posts; run.dropped = r.dropped; run.ok = r.readable;
         if (!r.readable) run.note = 'the answer was not the list asked for';
       }
     } catch (e) { run.note = `no answer (${(e as Error).name})`; }
+    if (!billed) { run.usd = CALL_USD; book(use, CALL_USD); } // no bill seen (error, timeout): it may still have cost something
     run.seconds = Math.round((Date.now() - t0) / 1000);
     use.failures = run.ok ? 0 : use.failures + 1;
     if (run.ok) await env.STATE.put(`since:${g.name}`, String(now));
@@ -54,6 +56,9 @@ export async function round(env: Env, now = Date.now(), call: typeof fetch = fet
   return out;
 }
 
+/** The files are public: what was spent stays in the store. */
+const open = ({ dayUsd: _day, ...run }: Run) => ({ ...run, groups: run.groups.map(({ usd: _usd, ...g }) => g) });
+
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=60', 'x-robots-tag': 'noindex' } });
 
 export default {
@@ -63,8 +68,8 @@ export default {
     const { pathname } = new URL(request.url);
     if (request.method !== 'GET') return reply({ error: 'GET only' }, 405);
     const runs = (await json<Run[]>(env, 'runs')) ?? [];
-    if (pathname === '/latest.json') return reply(runs[0] ?? { at: null, groups: [], note: 'no run yet' });
-    if (pathname === '/runs.json') return reply(runs);
+    if (pathname === '/latest.json') return reply(runs[0] ? open(runs[0]) : { at: null, groups: [], note: 'no run yet' });
+    if (pathname === '/runs.json') return reply(runs.map(open));
     return reply({ error: 'not found' }, 404);
   },
 };

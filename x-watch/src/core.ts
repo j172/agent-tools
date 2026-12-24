@@ -3,7 +3,12 @@
 export interface Group { name: string; handles: string[] }
 export interface Post { account: string; id: string; url: string; at: string; whatsNew: string; named: string }
 export interface Limits { postsPerDay: number; usdPerDay: number }
-export interface DayUse { day: string; posts: number; usd: number; failures: number }
+export interface DayUse { day: string; posts: number; usd: number; failures: number; month?: string; monthUsd?: number }
+
+/** What one call may cost, as we count on it: kept free before each call and booked for a call without a bill (2026-12-24: about 0.21 a group for a whole day of posts). */
+export const CALL_USD = 0.25;
+/** A month may cost this many times the day limit. */
+export const MONTH_DAYS = 20;
 
 /** Time of a post from its number (X writes the time into the id). */
 export const timeOfId = (id: string): number => Number((BigInt(id) >> 22n) + 1288834974657n);
@@ -71,12 +76,26 @@ export function useOf(answer: any, usdPerPost = 0.005): { usd: number; fetched: 
   return { usd: Number.isFinite(ticks) ? ticks / 1e10 : Math.max(0.05, fetched * usdPerPost), fetched };
 }
 
-export const freshDay = (use: DayUse | null, nowMs: number): DayUse => (use && use.day === ymd(nowMs) ? use : { day: ymd(nowMs), posts: 0, usd: 0, failures: 0 });
+/** The month goes on from day to day; a stored day from before the month was counted gives its own cost. */
+export const freshDay = (use: DayUse | null, nowMs: number): DayUse => {
+  const day = ymd(nowMs), month = day.slice(0, 7);
+  if (use && use.day === day) return use;
+  const same = use && use.day.slice(0, 7) === month;
+  return { day, posts: 0, usd: 0, failures: 0, month, monthUsd: same ? use.monthUsd ?? use.usd : 0 };
+};
 
-/** Why no request may go out now, or null. Two failures in a row stop the rest of the day, so that nothing is paid for failures. */
+/** Books one call on the day and on the month. */
+export const book = (use: DayUse, usd: number, posts = 0): void => { use.monthUsd = (use.monthUsd ?? use.usd) + usd; use.usd += usd; use.posts += posts; };
+
+const isLimit = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v > 0;
+
+/** Why no request may go out now, or null. A limit that is missing or no number stops everything. Two failures in a row stop the rest of the day, so that nothing is paid for failures. */
 export function blocked(use: DayUse, limits: Limits): string | null {
+  if (!isLimit(limits.postsPerDay) || !isLimit(limits.usdPerDay)) return 'POSTS_PER_DAY or USD_PER_DAY is missing or no number: nothing is called';
   if (use.failures >= 2) return 'two failures in a row: stopped until tomorrow';
   if (use.posts >= limits.postsPerDay) return `daily limit of ${limits.postsPerDay} posts reached`;
-  if (use.usd >= limits.usdPerDay) return `daily limit of US$${limits.usdPerDay} reached`;
+  if (use.usd + CALL_USD > limits.usdPerDay) return `daily limit of US$${limits.usdPerDay} reached`;
+  const month = limits.usdPerDay * MONTH_DAYS;
+  if ((use.monthUsd ?? use.usd) + CALL_USD > month) return `monthly limit of US$${month} reached`;
   return null;
 }
