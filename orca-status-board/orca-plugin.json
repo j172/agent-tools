@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 2,
+  "id": "status-board-general",
+  "name": "Status board (general)",
+  "version": "0.1.0",
+  "description": "Read-only board: deploys today, open PRs, agent lane queues, usage meters, an inbox log and batch jobs, all from one config file.",
+  "engines": { "orca": ">=1.4.246" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      { "id": "status-board-general", "title": "Status board", "icon": "blocks", "entry": "src/panel.tsx", "ui": "components" }
+    ]
+  },
+  "capabilities": [{ "kind": "storage:own" }]
+}
