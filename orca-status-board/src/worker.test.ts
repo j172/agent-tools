@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expandHome, loadConfig } from './config'
-import { agentStates, answerWithin, atPath, countDeploys, countQueue, itemsAt, localTime, meterFromLog, metersFromJson, parseInbox, parseJob, readSnapshotCache, snapshot } from './worker'
+import { agentStates, answerWithin, atPath, countDeploys, countQueue, itemsAt, localTime, meterFromLog, metersFromJson, parseInbox, parseJob, asSnapshot, snapshot } from './worker'
 
 const temp = (name: string, text: string) => {
   const file = join(tmpdir(), 'status-board-test-' + process.pid + '-' + name)
@@ -75,8 +75,11 @@ test('the agent list gives open and working titles', () => {
   assert.throws(() => agentStates('{"error":1}', a))
 })
 
-test('a slow snapshot is answered with the fallback and a missing cache is null', async () => {
+test('a slow snapshot is answered with the fallback and a missing or damaged cache is null', async () => {
   assert.equal(await answerWithin(new Promise<string>(() => undefined), 30, () => 'loading'), 'loading')
   assert.equal(await answerWithin(Promise.resolve('real'), 1000, () => 'loading'), 'real')
-  assert.equal(readSnapshotCache(join(tmpdir(), 'does-not-exist.json')), null)
+  assert.equal(asSnapshot(null), null)
+  assert.equal(asSnapshot({ at: 'x', sites: 1 }), null)
+  const good = { at: 'x', sites: [], lanes: [], meters: [], jobs: [], errors: [] }
+  assert.equal(asSnapshot(good), good)
 })

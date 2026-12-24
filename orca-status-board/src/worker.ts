@@ -1,9 +1,8 @@
 // Status board worker: a read-only snapshot built from the config file.
-// Runs only the commands the config names and reads only the files it names; writes only its own cache file.
+// Runs only the commands the config names and reads only the files it names; writes only to the plugin's own Orca storage.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configPath, expandHome, loadConfig, type Config } from './config'
 import type { Inbox, Job, Lane, Meter, SiteStatus, Snapshot } from './protocol'
@@ -264,16 +263,14 @@ export async function snapshot(file = configPath()): Promise<Snapshot> {
 }
 
 // A full snapshot can take longer than the panel's request timeout, so the worker keeps the last one
-// (in memory and on disk, because Orca stops idle workers) and refreshes it in the background.
-const CACHE_FILE = join(tmpdir(), 'orca-status-board-general-cache.json')
+// (in memory and in the plugin's own storage, because Orca stops idle workers) and refreshes it in the background.
+const CACHE_KEY = 'snapshot'
 const FIRST_ANSWER_MS = 8000
 
-/** The last snapshot written to disk, or null when there is none or it is damaged. */
-export function readSnapshotCache(file: string): Snapshot | null {
-  try {
-    const s = JSON.parse(readFileSync(file, 'utf8')) as Snapshot
-    return typeof s.at === 'string' && [s.sites, s.lanes, s.meters, s.jobs, s.errors].every(Array.isArray) ? s : null
-  } catch { return null }
+/** The stored snapshot, or null when there is none or it is damaged. */
+export function asSnapshot(value: unknown): Snapshot | null {
+  const s = value as Snapshot | null
+  return typeof s?.at === 'string' && [s.sites, s.lanes, s.meters, s.jobs, s.errors].every(Array.isArray) ? s : null
 }
 
 /** The result of p, or the fallback when p takes longer than ms or fails. */
@@ -285,12 +282,14 @@ export function answerWithin<T>(p: Promise<T>, ms: number, fallback: () => T): P
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  let cached = readSnapshotCache(CACHE_FILE)
+  let cached: Snapshot | null = null
+  const loaded = orca.storage.get(CACHE_KEY).then((v) => { cached ??= asSnapshot(v) }).catch(() => undefined)
   let inflight: Promise<Snapshot> | null = null
   const refresh = (): Promise<Snapshot> => {
     inflight ??= snapshot().then((s) => {
       cached = s
-      try { writeFileSync(CACHE_FILE, JSON.stringify(s)) } catch { /* the memory copy still works */ }
+      // A failed write is not an error: the memory copy still works.
+      orca.storage.set(CACHE_KEY, JSON.parse(JSON.stringify(s))).catch(() => undefined)
       return s
     }).finally(() => { inflight = null })
     return inflight
@@ -299,6 +298,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   quiet()
   setInterval(quiet, 4 * 60 * 1000)
   orca.panels.handle('status.get', async () => {
+    await loaded
     if (cached) { quiet(); return cached }
     return answerWithin(refresh(), FIRST_ANSWER_MS, () => cached ?? { ...empty(null, ['the first snapshot is still being collected']), at: '' })
   })
