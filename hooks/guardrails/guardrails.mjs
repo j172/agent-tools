@@ -227,6 +227,52 @@ export function stopCheck(ctx = {}, deps = {}) {
   return `Stop blocked (attempt ${n}/${STOP_BUDGET}): these checks are red. Fix them, or after ${STOP_BUDGET} attempts report the failure to ${cfg.escalateTo}.\n${tail}`;
 }
 
+/** Words and separators of a command line; a quoted part belongs to its word, so a separator or a flag inside a message is not taken for one. */
+function shellWords(text) {
+  const out = [];
+  let word = null;
+  for (const [t] of String(text ?? '').matchAll(/"(?:\\[^]|[^"\\])*"|'[^']*'|\\\r?\n|`\r?\n|\d*>>?&?\d*|&>>?|[;&|\n()]|[^\S\n]+|[^\s"';&|()>]+/g)) {
+    if (/^(?:[;&|\n()]|\\\r?\n|`\r?\n|\d*>>?&?\d*|&>>?|\s+)$/.test(t)) {
+      if (word !== null) out.push(word);
+      word = null;
+      if (/^[;&|\n()]$/.test(t)) out.push(null); // a new command starts
+    } else word = (word ?? '') + (/^["']/.test(t) ? t.slice(1, -1) : t);
+  }
+  if (word !== null) out.push(word);
+  return out;
+}
+const SHORT_WITH_VALUE = 'mFCct'; // git commit: the rest of the word, or the next word, is the value
+/** True for git commit --no-verify (also -n, alone or in a group such as -nm, and git's shortened spellings) and git push --no-verify. */
+export function skipsGitHooks(command, depth = 0) {
+  const cmds = [[]];
+  for (const w of shellWords(command)) { if (w === null) cmds.push([]); else cmds.at(-1).push(w); }
+  for (const w of cmds) {
+    // a command handed to another shell: bash -c "...", pwsh -Command "...", cmd /c ...
+    const sh = w.findIndex((x) => /(?:^|[\\/])(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?$/i.test(x));
+    const at = sh < 0 ? -1 : w.findIndex((x, i) => i > sh && /^(?:-[a-z]*c|-command|\/{1,2}c)$/i.test(x));
+    if (at > 0 && depth < 3 && skipsGitHooks(w.slice(at + 1).join(' '), depth + 1)) return true;
+    const g = w.findIndex((x) => /(?:^|[\\/])git(?:\.exe)?$/i.test(x));
+    if (g < 0) continue;
+    let i = g + 1;
+    while (i < w.length && w[i].startsWith('-')) i += /^(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(w[i]) ? 2 : 1;
+    const verb = w[i];
+    if (verb !== 'commit' && verb !== 'push') continue;
+    for (i += 1; i < w.length && w[i] !== '--'; i += 1) {
+      const a = w[i];
+      if (/^--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?$/.test(a)) return true;
+      if (verb !== 'commit') continue; // git push -n is only a dry run
+      if (/^--(?:message|file|author|date|template|cleanup|fixup|squash|trailer|reuse-message|reedit-message)$/.test(a)) { i += 1; continue; }
+      if (!/^-[a-zA-Z]/.test(a)) continue;
+      for (let k = 1; k < a.length; k += 1) {
+        if (a[k] === 'n') return true;
+        if (SHORT_WITH_VALUE.includes(a[k])) { if (k === a.length - 1) i += 1; break; }
+        if ('Su'.includes(a[k])) break; // an optional value, only in the same word
+      }
+    }
+  }
+  return false;
+}
+
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
 export function check(toolName, toolInput = {}, ctx = {}) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
@@ -266,6 +312,7 @@ export function check(toolName, toolInput = {}, ctx = {}) {
     if (/\bgh\b[^;&|]*\bpr\s+merge\b/.test(c)) return msg;
     if (/\bgh\s+api\b[^;&|]*\/pulls\/\d+\/merge\b/.test(c) && /(?:-X\s*\w+|--method\b|\s-[fF]\s|--(?:raw-)?field\b)/.test(c)) return msg;
   }
+  if (skipsGitHooks(cmd)) return '--no-verify (git commit -n) skips the checks that protect the tests and the secrets. Fix what the check reports; if the check itself is wrong, tell the merger.';
   if (git(String.raw`branch\b[^;&|]*(?:\s-[a-zA-Z]*D[a-zA-Z]*\b|--delete\s+--force|--force\s+--delete)`)) return `git branch -D force-deletes a branch. Send ${cfg.escalateTo} a candidate list instead.`;
   // `checkout -- <path starting with a dot>` is refused, except when every path is a named file or folder below .scratch/ (no "..", no glob, not .scratch/ itself).
   const scratchPath = String.raw`\.scratch\/\w(?:(?!\.\.)[\w.\/-])*`;
