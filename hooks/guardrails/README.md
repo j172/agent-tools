@@ -4,6 +4,8 @@ One Claude Code hook for every project. Policy is per project, in `<project>/.ag
 
 Config adds: protected branches and which worktree folder names may push or merge, forbidden edit paths, a test-edit deny (allow list in the env var named by `testEditAllowEnv`), per-worktree port rules, and a Stop gate (typecheck and changed tests).
 
-Install: copy `guardrails.mjs` into the project (pinned, never edited in the copy), add the config, and register it in `.claude/settings.json` for PreToolUse (Bash, PowerShell, Read, Grep, Edit, Write, MultiEdit, NotebookEdit) and Stop. Test: `node --test hooks/guardrails/guardrails.test.mjs`.
+Test-edit deny: a test (`*.test.*` / `*.spec.*`, any folder) is **existing once it is on `origin/main`** as last fetched (nothing is fetched by the hook). Existing tests are locked: also when deleted here, renamed or copied from main, reached through a link or another worktree, or newer on main than on this branch. If `origin/main` cannot be read, the edit is stopped; a file outside any repository is free. A new test may be corrected by its author, never by asking less; the hook prints its name so the report can name it. Not covered: changes made by shell commands, and a test moved to a non-test name.
 
-It fails open (bad JSON, bad config, crash) and only ever adds blocks.
+Install: copy `guardrails.mjs` into the project (pinned, never edited in the copy), add the config, and register it in `.claude/settings.json` for PreToolUse (Bash, PowerShell, Read, Grep, Edit, Write, MultiEdit, NotebookEdit) and Stop. Test: `node --test hooks/guardrails/guardrails.test.mjs hooks/guardrails/guardrails.lock.test.mjs`.
+
+It fails open (bad JSON, bad config, crash) and only ever adds blocks, except that the test lock stops an edit when git cannot tell whether the test is on main.

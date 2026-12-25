@@ -4,13 +4,13 @@
 // Always blocks (every project): git reset --hard, git clean (except a dry run), force push, git branch -D,
 //   git worktree remove --force, git checkout/restore/switch that discards the working tree, reading or naming .env files.
 // Blocks by config: pushing protected branches (except from allowed worktree folder names), merging PRs (same),
-//   editing forbidden paths, editing an existing tracked test file the ticket did not list, ports per worktree-name pattern.
+//   editing forbidden paths, editing a test that is on origin/main (or unreadable) and not listed by the ticket, ports per worktree-name pattern.
 // Stop hook (config stopGate): red `npm run typecheck` or red changed tests block finishing, at most STOP_BUDGET times in a row.
 // Fails open: bad stdin JSON, a bad config, a crash or a missing `node` leave the call allowed (exit codes other than 2 never block).
 // It only ever ADDS blocks. Exit 2 + stderr = block; exit 0 = allow. No network, no secrets read.
 // Input: Claude Code hook JSON on stdin ({ tool_name, tool_input, cwd, hook_event_name }).
-import { basename, join } from 'node:path';
-import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -75,9 +75,63 @@ export function wikiRawUrl(text) {
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-const TEST_FILE = /(?:^|\/)tests\/[^/]+\.test\.(?:ts|mts|cts|js|mjs|cjs)$/;
-function gitTracked(file, cwd) {
-  try { return spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd, stdio: 'ignore', timeout: 5000 }).status === 0; } catch { return false; }
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const MAIN = 'origin/main';
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+/** Real path with links and `..` resolved; the part that does not exist yet is appended as written. */
+function realTarget(path) {
+  let head = path;
+  const tail = [];
+  for (;;) {
+    try { return { full: norm(join(realpathSync.native(head), ...tail)), dir: tail.length ? realpathSync.native(head) : dirname(realpathSync.native(head)), tail: tail.slice(0, -1) }; } catch {
+      const up = dirname(head);
+      if (up === head) return { full: norm(path), dir: head, tail: tail.slice(0, -1) };
+      tail.unshift(basename(head));
+      head = up;
+    }
+  }
+}
+
+/**
+ * Where a test file stands against origin/main as last fetched (nothing is fetched here):
+ * 'main' = on main (or a renamed/copied main test), 'free' = new, 'stop' = it cannot be told.
+ */
+export function testStanding(path) {
+  const target = realTarget(path);
+  const git = (...args) => {
+    // Generous: a slow answer on a busy machine must not turn every new test into a stop.
+    const r = spawnSync('git', ['-C', target.dir, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    if (r.error || r.status === null) throw new Error('git did not answer');
+    return r;
+  };
+  const out = (...args) => { const r = git(...args); if (r.status !== 0) throw new Error(`git ${args[0]} failed`); return r.stdout; };
+  try {
+    const prefix = git('rev-parse', '--show-prefix');
+    if (prefix.status !== 0) return /not a git repository/i.test(prefix.stderr) ? { state: 'free', full: target.full } : { state: 'stop', full: target.full };
+    const rel = `${prefix.stdout.trim()}${[...target.tail, basename(target.full)].join('/')}`;
+    const tests = new Map(); // folded path -> blob
+    for (const entry of out('ls-tree', '-r', '-z', '--full-tree', MAIN).split('\0')) {
+      const tab = entry.indexOf('\t');
+      const file = entry.slice(tab + 1);
+      if (tab > 0 && (TEST_FILE.test(file) || fold(file) === fold(rel))) tests.set(fold(file), entry.slice(0, tab).split(' ')[2]);
+    }
+    if (tests.has(fold(rel))) return { state: 'main', full: target.full };
+    // Renamed since the branch left main (staged or committed) ...
+    const base = out('merge-base', 'HEAD', MAIN).trim();
+    const changes = out('diff', '-M', '--name-status', '-z', base).split('\0');
+    for (let i = 0; i + 1 < changes.length; i += /^[RC]/.test(changes[i]) ? 3 : 2) {
+      if (/^[RC]/.test(changes[i]) && fold(changes[i + 2]) === fold(rel) && tests.has(fold(changes[i + 1]))) return { state: 'main', full: target.full };
+    }
+    // ... or moved/copied by hand and still byte for byte a test of main.
+    if (existsSync(target.full) && statSync(target.full).size > 0) {
+      const blob = out('hash-object', `--path=${rel}`, '--', target.full).trim();
+      if ([...tests.values()].includes(blob)) return { state: 'main', full: target.full };
+    }
+    return { state: 'free', full: target.full };
+  } catch {
+    return { state: 'stop', full: target.full };
+  }
 }
 
 /** Repo-relative, slash-normalized form of an absolute edit path under the project dir ('' when outside it). */
@@ -99,19 +153,39 @@ export function forbiddenPathBlock(toolName, toolInput = {}, ctx = {}) {
   return hit ? `editing ${hit} is not allowed from this worktree. Ask ${cfg.escalateTo} to make or approve the change.` : null;
 }
 
-/** Reason when the edit targets an existing tracked test file the ticket did not list, otherwise null. */
-export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
+/** The edit's test file and its standing, or null when the test rule does not apply to this call. */
+function testTarget(toolName, toolInput, ctx) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
   if (!cfg.testEditDeny || !EDIT_TOOLS.has(String(toolName ?? ''))) return null;
-  const file = norm(toolInput.file_path ?? toolInput.notebook_path ?? '');
-  if (!TEST_FILE.test(file)) return null;
+  const raw = String(toolInput.file_path ?? toolInput.notebook_path ?? '');
+  if (!raw) return null;
   const fullDir = String(ctx.projectDir ?? ctx.cwd ?? '');
+  const path = resolve(String(ctx.cwd ?? (fullDir || '.')), raw);
+  const file = norm(raw);
+  const real = realTarget(path).full;
+  if (!TEST_FILE.test(file) && !TEST_FILE.test(real)) return null;
   if (!inProject(fullDir, cfg)) return null;
-  const allow = String(ctx.allowTestEdits ?? process.env[cfg.testEditAllowEnv] ?? '').split(',').map((x) => norm(x.trim())).filter(Boolean);
+  const allow = String(ctx.allowTestEdits ?? process.env[cfg.testEditAllowEnv] ?? '').split(',').map((x) => norm(x.trim()).toLowerCase()).filter(Boolean);
   const low = file.toLowerCase();
-  if (allow.some((a) => low === a.toLowerCase() || low.endsWith('/' + a.toLowerCase()))) return null;
-  if (!(ctx.isTracked ?? gitTracked)(file, fullDir)) return null; // a new test file is always fine
-  return `editing an existing test file is not allowed unless the ticket lists it as changeable. Add a NEW test file, or ask ${cfg.escalateTo} to list this file in the ticket (${cfg.testEditAllowEnv}).`;
+  if (allow.some((a) => low === a || low.endsWith('/' + a))) return null;
+  const known = ctx.isOnMain ?? ctx.isTracked; // injected by tests
+  return { cfg, path, standing: known ? { state: known(file, fullDir) ? 'main' : 'free', full: real } : testStanding(path) };
+}
+
+/** Reason when the edit targets a test that is on origin/main (or cannot be told apart from one), otherwise null. */
+export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
+  const t = testTarget(toolName, toolInput, ctx);
+  if (!t || t.standing.state === 'free') return null; // a new test file is always fine
+  const ask = `ask ${t.cfg.escalateTo} to list this file in the ticket (${t.cfg.testEditAllowEnv}).`;
+  if (t.standing.state === 'stop') return `cannot tell whether this test is on ${MAIN} (the ref or the repository is unreadable), so it counts as existing. Fetch origin, or ${ask}`;
+  return `editing an existing test file is not allowed unless the ticket lists it as changeable: it is on ${MAIN}, or is a renamed or copied test from there. Add a NEW test file, or ${ask}`;
+}
+
+/** Text to show when a test that is new (not on origin/main) is being corrected, otherwise null. Never blocks. */
+export function testEditNote(toolName, toolInput = {}, ctx = {}) {
+  const t = testTarget(toolName, toolInput, ctx);
+  if (!t || t.standing.state !== 'free' || !existsSync(t.path)) return null;
+  return `new test corrected, name it in the report: ${norm(t.standing.full)}. Never ask less than before; give the old and the new line.`;
 }
 
 export const STOP_BUDGET = 3;
@@ -244,7 +318,11 @@ async function main() {
     process.stderr.write(`BLOCKED by project guardrail: ${reason} If this is really needed, ask ${config.escalateTo}.\n`);
     process.exit(2);
   }
-  process.exit(0);
+  let note = null;
+  try { note = testEditNote(ev.tool_name, ev.tool_input, { cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config }); } catch { process.exit(0); }
+  // No permissionDecision: the normal permission flow still applies.
+  if (note) process.stdout.write(JSON.stringify({ systemMessage: note, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: note } }), () => process.exit(0));
+  else process.exit(0);
 }
 
 if (process.argv[1] && /guardrails\.mjs$/.test(process.argv[1].replace(/\\/g, '/'))) main();
