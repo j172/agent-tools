@@ -134,6 +134,33 @@ export function testStanding(path) {
   }
 }
 
+/**
+ * Test files the branch had at its merge base with origin/main that are now gone from HEAD or from the working tree:
+ * moved or deleted by hand. The merge base, not the tip, so a branch that is only behind main is not stopped.
+ * Throws when git cannot tell.
+ */
+export function goneTests(dir) {
+  const git = (...args) => {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    if (r.error || r.status === null) throw new Error('git did not answer');
+    return r;
+  };
+  const out = (...args) => { const r = git(...args); if (r.status !== 0) throw new Error(`git ${args[0]} failed`); return r.stdout; };
+  const top = out('rev-parse', '--show-toplevel').trim();
+  const tests = (rev) => out('ls-tree', '-r', '-z', '--name-only', '--full-tree', rev).split('\0').filter((x) => TEST_FILE.test(x));
+  const head = new Set(tests('HEAD'));
+  // A sparse checkout leaves files off the disk on purpose ('S').
+  const sparse = new Set(out('-C', top, 'ls-files', '-t', '-z').split('\0').filter((x) => x.startsWith('S ')).map((x) => x.slice(2)));
+  let gone = tests(out('merge-base', 'HEAD', MAIN).trim()).filter((x) => !head.has(x) || (!sparse.has(x) && !existsSync(join(top, x))));
+  // In a merge of main that is not committed yet, what main itself removed or renamed is not ours.
+  const merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD');
+  if (gone.length && merging.status === 0 && git('merge-base', '--is-ancestor', 'MERGE_HEAD', MAIN).status === 0) {
+    const theirs = new Set(tests('MERGE_HEAD'));
+    gone = gone.filter((x) => theirs.has(x));
+  }
+  return gone;
+}
+
 /** Repo-relative, slash-normalized form of an absolute edit path under the project dir ('' when outside it). */
 function relativeTo(file, projectDir) {
   const f = norm(file);
@@ -169,23 +196,32 @@ function testTarget(toolName, toolInput, ctx) {
   const low = file.toLowerCase();
   if (allow.some((a) => low === a || low.endsWith('/' + a))) return null;
   const known = ctx.isOnMain ?? ctx.isTracked; // injected by tests
-  return { cfg, path, standing: known ? { state: known(file, fullDir) ? 'main' : 'free', full: real } : testStanding(path) };
+  const standing = known ? { state: known(file, fullDir) ? 'main' : 'free', full: real } : testStanding(path);
+  let gone = [];
+  if (!known && standing.state === 'free') {
+    const listed = (x) => allow.some((a) => x === a || x.endsWith('/' + a) || a.endsWith('/' + x));
+    const { dir } = realTarget(path);
+    const inRepo = spawnSync('git', ['-C', dir, 'rev-parse', '--git-dir'], { timeout: 30000 }).status === 0;
+    try { if (inRepo) gone = goneTests(dir).filter((x) => !listed(x.toLowerCase())); } catch { standing.state = 'stop'; }
+  }
+  return { cfg, path, standing, gone };
 }
 
 /** Reason when the edit targets a test that is on origin/main (or cannot be told apart from one), otherwise null. */
 export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
   const t = testTarget(toolName, toolInput, ctx);
-  if (!t || t.standing.state === 'free') return null; // a new test file is always fine
+  if (!t || (t.standing.state === 'free' && !t.gone.length)) return null; // a new test file is fine
   const ask = `ask ${t.cfg.escalateTo} to list this file in the ticket (${t.cfg.testEditAllowEnv}).`;
   if (t.standing.state === 'stop') return `cannot tell whether this test is on ${MAIN} (the ref or the repository is unreadable), so it counts as existing. Fetch origin, or ${ask}`;
+  if (t.gone.length) return `a test the branch had at its merge base with ${MAIN} is gone (moved or deleted): ${t.gone.slice(0, 5).join(', ')}${t.gone.length > 5 ? ` and ${t.gone.length - 5} more` : ''}. A moved test stays locked, so no test file may be edited. Put it back, or ${ask}`;
   return `editing an existing test file is not allowed unless the ticket lists it as changeable: it is on ${MAIN}, or is a renamed or copied test from there. Add a NEW test file, or ${ask}`;
 }
 
 /** Text to show when a test that is new (not on origin/main) is being corrected, otherwise null. Never blocks. */
 export function testEditNote(toolName, toolInput = {}, ctx = {}) {
   const t = testTarget(toolName, toolInput, ctx);
-  if (!t || t.standing.state !== 'free' || !existsSync(t.path)) return null;
-  return `new test corrected, name it in the report: ${norm(t.standing.full)}. Never ask less than before; give the old and the new line.`;
+  if (!t || t.standing.state !== 'free' || t.gone.length || !existsSync(t.path)) return null;
+  return `new test corrected, name it in the report: ${norm(t.standing.full)} (if this edit is granted). Never ask less than before; give the old and the new line.`;
 }
 
 export const STOP_BUDGET = 3;
