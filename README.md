@@ -13,6 +13,7 @@ Small, dependency-free skills for AI coding agents. No secrets belong in this re
 | `skills/` (other folders) | Canonical copies of shared agent skills with proven licences (mattpocock/skills MIT, plus four MIT/Apache-2.0 skills). Attribution and licence texts are in `skills/THIRD-PARTY-NOTICES.md`. Edit them only here, then re-copy into each project. Skills without a proven licence are kept out of this public repo. |
 | `skills/to-tickets/` | A project-neutral skill that breaks a plan into tracer-bullet tickets, with a section on writing tickets for automated patch lanes and a per-project config file. |
 | `skills/context-hygiene/SKILL.md` | A project-neutral skill that keeps large tool output (test logs, builds, big files, web pages) out of the context window: full output to a log file, only exit code, totals and failing lines into the context, and a short state snapshot before a compaction or handoff. Nothing to install. |
+| `data-finder/` | Search the data.gov.tw dataset catalogue in normal words ([README](data-finder/README.md)). |
 | `skills/council/SKILL.md` | A project-neutral skill for reviewing a decision with several independent voices (researcher, logician, contrarian, optional topic expert) and producing consensus, disagreement and a decision. |
 
 ## to-tickets skill
