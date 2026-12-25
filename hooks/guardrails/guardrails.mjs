@@ -107,13 +107,16 @@ export function testStanding(path) {
   };
   const out = (...args) => { const r = git(...args); if (r.status !== 0) throw new Error(`git ${args[0]} failed`); return r.stdout; };
   try {
-    const prefix = git('rev-parse', '--show-prefix');
+    const prefix = git('rev-parse', '--show-prefix', '--show-toplevel');
     if (prefix.status !== 0) return /not a git repository/i.test(prefix.stderr) ? { state: 'free', full: target.full } : { state: 'stop', full: target.full };
-    const rel = `${prefix.stdout.trim()}${[...target.tail, basename(target.full)].join('/')}`;
+    const [below, top] = prefix.stdout.split('\n').map((x) => x.trim());
+    const rel = `${below}${[...target.tail, basename(target.full)].join('/')}`;
     const tests = new Map(); // folded path -> blob
+    const mainTests = [];
     for (const entry of out('ls-tree', '-r', '-z', '--full-tree', MAIN).split('\0')) {
       const tab = entry.indexOf('\t');
       const file = entry.slice(tab + 1);
+      if (tab > 0 && TEST_FILE.test(file)) mainTests.push(file);
       if (tab > 0 && (TEST_FILE.test(file) || fold(file) === fold(rel))) tests.set(fold(file), entry.slice(0, tab).split(' ')[2]);
     }
     if (tests.has(fold(rel))) return { state: 'main', full: target.full };
@@ -128,7 +131,7 @@ export function testStanding(path) {
       const blob = out('hash-object', `--path=${rel}`, '--', target.full).trim();
       if ([...tests.values()].includes(blob)) return { state: 'main', full: target.full };
     }
-    return { state: 'free', full: target.full };
+    return { state: 'free', full: target.full, repo: { top, base, mainTests } };
   } catch {
     return { state: 'stop', full: target.full };
   }
@@ -139,22 +142,27 @@ export function testStanding(path) {
  * moved or deleted by hand. The merge base, not the tip, so a branch that is only behind main is not stopped.
  * Throws when git cannot tell.
  */
-export function goneTests(dir) {
+export function goneTests({ top, base, mainTests }) {
   const git = (...args) => {
-    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    const r = spawnSync('git', ['-C', top, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
     if (r.error || r.status === null) throw new Error('git did not answer');
     return r;
   };
   const out = (...args) => { const r = git(...args); if (r.status !== 0) throw new Error(`git ${args[0]} failed`); return r.stdout; };
-  const top = out('rev-parse', '--show-toplevel').trim();
   const tests = (rev) => out('ls-tree', '-r', '-z', '--name-only', '--full-tree', rev).split('\0').filter((x) => TEST_FILE.test(x));
-  const head = new Set(tests('HEAD'));
-  // A sparse checkout leaves files off the disk on purpose ('S').
-  const sparse = new Set(out('-C', top, 'ls-files', '-t', '-z').split('\0').filter((x) => x.startsWith('S ')).map((x) => x.slice(2)));
-  let gone = tests(out('merge-base', 'HEAD', MAIN).trim()).filter((x) => !head.has(x) || (!sparse.has(x) && !existsSync(join(top, x))));
+  const atBase = new Set(mainTests);
+  const since = out('diff', '--no-renames', '--name-status', '-z', base, MAIN).split('\0');
+  for (let i = 0; i + 1 < since.length; i += 2) {
+    if (since[i] === 'A') atBase.delete(since[i + 1]);
+    else if (since[i] === 'D' && TEST_FILE.test(since[i + 1])) atBase.add(since[i + 1]);
+  }
+  const removed = new Set(out('diff', '--no-renames', '--name-only', '--diff-filter=D', '-z', base, 'HEAD').split('\0'));
+  const missing = new Set([...atBase].filter((x) => !removed.has(x) && !existsSync(join(top, x))));
+  // A sparse checkout leaves files off the disk on purpose ('S'); asked only when something is off the disk.
+  if (missing.size) for (const x of out('ls-files', '-t', '-z').split('\0')) if (x.startsWith('S ')) missing.delete(x.slice(2));
+  let gone = [...atBase].filter((x) => removed.has(x) || missing.has(x));
   // In a merge of main that is not committed yet, what main itself removed or renamed is not ours.
-  const merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD');
-  if (gone.length && merging.status === 0 && git('merge-base', '--is-ancestor', 'MERGE_HEAD', MAIN).status === 0) {
+  if (gone.length && git('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0 && git('merge-base', '--is-ancestor', 'MERGE_HEAD', MAIN).status === 0) {
     const theirs = new Set(tests('MERGE_HEAD'));
     gone = gone.filter((x) => theirs.has(x));
   }
@@ -182,6 +190,12 @@ export function forbiddenPathBlock(toolName, toolInput = {}, ctx = {}) {
 
 /** The edit's test file and its standing, or null when the test rule does not apply to this call. */
 function testTarget(toolName, toolInput, ctx) {
+  if (!ctx.seen) return lookAtTest(toolName, toolInput, ctx);
+  if (!ctx.seen.has(toolInput)) ctx.seen.set(toolInput, lookAtTest(toolName, toolInput, ctx));
+  return ctx.seen.get(toolInput);
+}
+
+function lookAtTest(toolName, toolInput, ctx) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
   if (!cfg.testEditDeny || !EDIT_TOOLS.has(String(toolName ?? ''))) return null;
   const raw = String(toolInput.file_path ?? toolInput.notebook_path ?? '');
@@ -200,9 +214,8 @@ function testTarget(toolName, toolInput, ctx) {
   let gone = [];
   if (!known && standing.state === 'free') {
     const listed = (x) => allow.some((a) => x === a || x.endsWith('/' + a) || a.endsWith('/' + x));
-    const { dir } = realTarget(path);
-    const inRepo = spawnSync('git', ['-C', dir, 'rev-parse', '--git-dir'], { timeout: 30000 }).status === 0;
-    try { if (inRepo) gone = goneTests(dir).filter((x) => !listed(x.toLowerCase())); } catch { standing.state = 'stop'; }
+    // Outside any repository there is nothing to have been moved.
+    try { if (standing.repo) gone = goneTests(standing.repo).filter((x) => !listed(x.toLowerCase())); } catch { standing.state = 'stop'; }
   }
   return { cfg, path, standing, gone };
 }
@@ -348,14 +361,15 @@ async function main() {
     if (msg) { process.stderr.write(`${msg}\n`); process.exit(2); }
     process.exit(0);
   }
+  const ctx = { cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config, seen: new Map() };
   let reason = null;
-  try { reason = check(ev.tool_name, ev.tool_input, { cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config }); } catch { process.exit(0); }
+  try { reason = check(ev.tool_name, ev.tool_input, ctx); } catch { process.exit(0); }
   if (reason) {
     process.stderr.write(`BLOCKED by project guardrail: ${reason} If this is really needed, ask ${config.escalateTo}.\n`);
     process.exit(2);
   }
   let note = null;
-  try { note = testEditNote(ev.tool_name, ev.tool_input, { cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config }); } catch { process.exit(0); }
+  try { note = testEditNote(ev.tool_name, ev.tool_input, ctx); } catch { process.exit(0); }
   // No permissionDecision: the normal permission flow still applies.
   if (note) process.stdout.write(JSON.stringify({ systemMessage: note, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: note } }), () => process.exit(0));
   else process.exit(0);

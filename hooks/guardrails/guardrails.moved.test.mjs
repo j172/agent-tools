@@ -67,6 +67,19 @@ test('a branch behind main, where main has new tests, is free', () => {
   assert.equal(edit(dir, 'tests/new.test.ts'), null);
 });
 
+test('when main removed a test after the branch point, the branch is judged by its merge base', () => {
+  const dir = makeRepo('main-removed');
+  git(dir, 'checkout', '-q', '-b', 'ahead');
+  git(dir, 'rm', '-q', 'tests/old.test.ts');
+  commit(dir, 'main removes');
+  toMain(dir);
+  git(dir, 'checkout', '-q', 'work');
+  assert.equal(edit(dir, 'tests/new.test.ts'), null, 'the branch still has it');
+  git(dir, 'rm', '-q', 'tests/old.test.ts');
+  commit(dir, 'the branch removes it on its own');
+  assert.match(edit(dir, 'tests/new.test.ts'), /tests\/old\.test\.ts/);
+});
+
 test('a rename that came with a merge of main is free, before and after the merge commit', () => {
   const dir = makeRepo('merge');
   git(dir, 'checkout', '-q', '-b', 'ahead');
