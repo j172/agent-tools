@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Search the data.gov.tw dataset catalogue in normal words. No dependencies. The catalogue and the index stay outside the repository.
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -253,7 +253,7 @@ export async function main(argv) {
   return results.length ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2)).then(
     (code) => (process.exitCode = code),
     (error) => {
