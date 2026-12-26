@@ -108,7 +108,7 @@ test('same fault after the repair opens the ticket again, once; a late repeat of
   const back = (await postIncident(db, 'health', { ...GOOD, lastSeen: later(10).toISOString() }, later(10))) as any;
   assert.deepEqual([back.id, back.deduped, back.status, back.claimedAt], [id, false, 'open', null]);
   const row = (await listIncidents(db, 'hsa', 'open') as any).incidents[0];
-  assert.deepEqual([row.claimedBy, row.resolvedAt, row.resolution], [null, null, null]);
+  assert.deepEqual([row.claimedBy, row.resolvedAt, row.resolution], [null, null, 'earlier: restarted']);
 });
 
 test('same fault while still open or claimed is a repeat, and the answer says whether it is taken', async () => {
@@ -133,4 +133,35 @@ test('recovered closes only the own ticket; unknown id makes nothing; an old rec
   assert.equal(((await postIncident(db, 'health', gone(7), later(7))) as any).status, 'resolved');
   assert.equal(((await postIncident(db, 'health', gone(8), later(8))) as any).status, 'resolved');
   assert.equal((await db.all<any>('SELECT resolution FROM incidents'))[0].resolution, 'recovered by sender');
+});
+
+test('a flapping fault is one piece of news; after half an hour of quiet it is news again', async () => {
+  const db = memDb();
+  const at = (min: number, more: object = {}) => postIncident(db, 'health', { ...GOOD, lastSeen: later(min).toISOString(), ...more }, later(min)) as Promise<any>;
+  const answers = [];
+  for (const min of [0, 4, 8]) {
+    answers.push((await at(min)).deduped);
+    assert.equal((await at(min + 2, { recovered: true })).status, 'resolved');
+  }
+  assert.deepEqual(answers, [false, true, true]);
+  const back = await at(45);
+  assert.deepEqual([back.deduped, back.status], [false, 'open']);
+});
+
+test('a clock running ahead and an older repeat cannot block or wrongly close a ticket', async () => {
+  const db = memDb();
+  await postIncident(db, 'health', { ...GOOD, lastSeen: later(600).toISOString() }, later(0));
+  assert.equal(((await postIncident(db, 'health', { ...GOOD, recovered: true, lastSeen: later(2).toISOString() }, later(2))) as any).status, 'resolved');
+  await postIncident(db, 'health', { ...GOOD, id: 'x:late', lastSeen: later(20).toISOString() }, later(20));
+  await postIncident(db, 'health', { ...GOOD, id: 'x:late', lastSeen: later(10).toISOString() }, later(21));
+  assert.equal(((await postIncident(db, 'health', { ...GOOD, id: 'x:late', recovered: true, lastSeen: later(15).toISOString() }, later(22))) as any).status, 'open');
+});
+
+test('two reports at once reopen once', async () => {
+  const db = memDb();
+  const id = ((await postIncident(db, 'health', GOOD, T0)) as any).id;
+  await resolveIncident(db, 'hsa', id, 'restarted', later(5));
+  const again = { ...GOOD, lastSeen: later(10).toISOString() };
+  const both = (await Promise.all([postIncident(db, 'health', again, later(10)), postIncident(db, 'health', again, later(10))])) as any[];
+  assert.deepEqual(both.map((r) => r.deduped).sort(), [false, true]);
 });
