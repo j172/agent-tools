@@ -9,8 +9,8 @@
 // Fails open: bad stdin JSON, a bad config, a crash or a missing `node` leave the call allowed (exit codes other than 2 never block).
 // It only ever ADDS blocks. Exit 2 + stderr = block; exit 0 = allow. No network, no secrets read.
 // Input: Claude Code hook JSON on stdin ({ tool_name, tool_input, cwd, hook_event_name }).
-import { basename, join } from 'node:path';
-import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -114,6 +114,63 @@ export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
   return `editing an existing test file is not allowed unless the ticket lists it as changeable. Add a NEW test file, or ask ${cfg.escalateTo} to list this file in the ticket (${cfg.testEditAllowEnv}).`;
 }
 
+// LINKED-INSTALL-01 (Index incident 2026-12-24 05:10): a worktree's node_modules is a link to the shared packages of the main checkout.
+// An install, prune or recursive delete there empties the packages of EVERY worktree.
+const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const exists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+const winPath = (p) => String(p).replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:/').replace(/(?<=.)\/+$/, '');
+/** The linked node_modules an install in `dir` would write to: npm uses the nearest folder upwards with a package.json or node_modules. */
+function linkedModules(dir) {
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (isLink(`${d}/node_modules`)) return `${d}/node_modules`;
+    if (exists(`${d}/package.json`) || exists(`${d}/node_modules`) || dirname(d) === d) return null;
+  }
+}
+const NPM_WRITES = /^(?:ci|clean-install|ic|install-clean|install|i|in|add|install-test|it|install-ci-test|cit|update|up|upgrade|uninstall|remove|rm|r|un|unlink|link|ln|prune|dedupe|ddp|rebuild|rb)$/;
+const WORDS = /"[^"]*"|'[^']*'|[^\s"']+/g;
+
+/** @returns {string | null} the linked node_modules that this command would change, otherwise null */
+export function linkedInstall(command, cwd) {
+  let dir = winPath(cwd || '.');
+  for (const raw of String(command ?? '').split(/&&|\|\||[;\n|()]/)) {
+    let w = (raw.trim().match(WORDS) ?? []).map((x) => x.replace(/^["']|["']$/g, ''));
+    for (;;) { // wrappers in front of the real command
+      if (/^[A-Za-z_]\w*=/.test(w[0] ?? '')) w = w.slice(1);
+      else if (/^(?:rtk|bypass|time|command|exec|env|npx|call)$/i.test(w[0] ?? '')) w = w.slice(1);
+      else if (/^timeout$/i.test(w[0] ?? '')) w = w.slice(2);
+      else if (/^cmd(?:\.exe)?$/i.test(w[0] ?? '') && /^\/{1,2}c$/i.test(w[1] ?? '')) w = w.slice(2);
+      else break;
+    }
+    const tool = basename(winPath(w[0] ?? '')).toLowerCase().replace(/\.(?:cmd|exe|ps1)$/, '');
+    const args = w.slice(1);
+    const plain = args.filter((a) => !/^-|^\/[a-z]$|^\d*[<>]/i.test(a));
+    if (/^(?:cd|chdir|pushd|set-location|push-location|sl)$/.test(tool)) { if (plain[0]) dir = resolve(dir, winPath(plain[0])); continue; }
+    if (/^(?:npm|pnpm|yarn|bun)$/.test(tool)) {
+      let at = dir, verb = null;
+      for (let i = 0; i < args.length; i += 1) {
+        const m = args[i].match(/^(?:--prefix|--dir|--cwd|-C)(?:=(.*))?$/);
+        if (m) at = resolve(dir, winPath(m[1] ?? args[(i += 1)] ?? '.'));
+        else if (verb === null && !args[i].startsWith('-') && !/^\d*[<>]/.test(args[i])) verb = args[i].toLowerCase();
+      }
+      if (args.some((a) => /^(?:-g|--global|--dry-run|--package-lock-only|--version|-v|--help|-h)$/.test(a))) continue;
+      const writes = verb === null ? tool === 'yarn' : NPM_WRITES.test(verb) || (verb === 'audit' && args.includes('fix'));
+      const hit = writes && linkedModules(at);
+      if (hit) return hit;
+      continue;
+    }
+    // A recursive delete that goes into the link, or takes a folder that holds one. Removing the link alone (rmdir without /s, rm without -r) is right.
+    const recursive = tool === 'rimraf' || (tool === 'rm' && args.some((a) => /^-[a-z]*r|^--recursive$|^-recurse$/i.test(a))) || (/^(?:remove-item|ri|del|erase|rd|rmdir)$/.test(tool) && args.some((a) => /^-r(?:ecurse)?$|^\/s$/i.test(a)));
+    if (!recursive) continue;
+    for (const a of plain) {
+      const p = resolve(dir, winPath(a));
+      if (isLink(`${p}/node_modules`)) return `${p}/node_modules`;
+      const m = p.replace(/\\/g, '/').match(/^(.*?\/node_modules)(?:\/|$)/);
+      if (m && isLink(m[1])) return m[1];
+    }
+  }
+  return null;
+}
+
 export const STOP_BUDGET = 3;
 function changedFiles(cwd) {
   const run = (args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15000 }); return r.status === 0 ? r.stdout.split('\n').map((x) => x.trim()).filter(Boolean) : []; };
@@ -184,7 +241,10 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (t !== 'Bash' && t !== 'PowerShell') return null;
   const cmd = String(toolInput.command ?? '');
   if (!cmd) return null;
-  const c = cmd.replace(/\s+/g, ' ');
+  // The "&" or "|" of a redirect (&>, >&, <&, >|) does not end a command: without it the rules below see the whole argument list.
+  // A line end does end one, unless it is quoted or continued with \ or `.
+  const lines = cmd.replace(/"(?:\\[^]|[^"\\])*"|'[^']*'|(?<![\\`]\r?)\r?\n/g, (m) => (/^["']/.test(m) ? m : ' ; '));
+  const c = lines.replace(/&>>?|>>?&|<&|>\|/g, ' > ').replace(/\s+/g, ' ');
   const fullDir = norm(ctx.projectDir ?? ctx.cwd ?? '');
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
@@ -207,8 +267,13 @@ export function check(toolName, toolInput = {}, ctx = {}) {
     if (/\bgh\s+api\b[^;&|]*\/pulls\/\d+\/merge\b/.test(c) && /(?:-X\s*\w+|--method\b|\s-[fF]\s|--(?:raw-)?field\b)/.test(c)) return msg;
   }
   if (git(String.raw`branch\b[^;&|]*(?:\s-[a-zA-Z]*D[a-zA-Z]*\b|--delete\s+--force|--force\s+--delete)`)) return `git branch -D force-deletes a branch. Send ${cfg.escalateTo} a candidate list instead.`;
-  if (git(String.raw`checkout\b[^;&|]*(?:\s-f\b|--force\b|\s--\s+\.|\s\.(?:\s|$))`) || git(String.raw`restore\b[^;&|]*(?:\s\.(?:\s|$)|--source\b[^;&|]*\s\.(?:\s|$))`)) return 'checkout -f / checkout . / restore . discard working-tree changes.';
-  if (git(String.raw`switch\b[^;&|]*(?:\s-f\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
+  // `checkout -- <path starting with a dot>` is refused, except when every path is a named file or folder below .scratch/ (no "..", no glob, not .scratch/ itself).
+  const scratchPath = String.raw`\.scratch\/\w(?:(?!\.\.)[\w.\/-])*`;
+  if (git(String.raw`checkout\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|\s--\s+(?!${scratchPath}(?:\s+${scratchPath})*\s*(?:$|;|\||&&))\.|\s\.(?:\s|$))`) || git(String.raw`restore\b[^;&|]*(?:\s\.(?:\s|$)|--source\b[^;&|]*\s\.(?:\s|$))`)) return 'checkout -f / checkout . / restore . discard working-tree changes.';
+  if (git(String.raw`switch\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
+
+  const linked = linkedInstall(cmd, ctx.cwd ?? ctx.projectDir);
+  if (linked) return `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune or recursive delete here empties them for every worktree (LINKED-INSTALL-01). Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';
