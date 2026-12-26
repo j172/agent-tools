@@ -111,6 +111,12 @@ Muse 的連接器呼叫**不會出現核准卡**：信箱裡有什麼就會被�
 
 MIT，見 [LICENSE](LICENSE)。
 
+## product_new (Q2853, new mall products)
+
+`muse` may post kind `product_new` to recipient `mall`, like `stock_update`. Payload (one task = up to 10 rows, at most 56 KiB): `{ "shop": "shopee", "rows": [{ "item_id" (Shopee item number, 6-20 digits), "observed_at", "link" (the Shopee short link, https://s.shopee.tw/... or https://shp.ee/...), "title" (1-200), "price" (> 0), "stock" (integer 0..1000000), "category" (1-64), "description" (1-3000), "images" (1-9 addresses of the listing's own pictures, https://s-cf-tw.shopeesz.com/file/... or cf.shopee.tw or down-tw.img.susercontent.com, no query), "iopen_item_id"?, "work"?, "character"? }] }`. One of `work` or `character` is needed, and the title or a hashtag (in title or description) must contain it; a series or a kind of goods alone (假面騎士, 公仔, ...) does not count. A refused task is not stored: the answer is `bad_payload` with the row and the reason. Title, category and description must not hold links or codes (32 or more letters or digits in a row). Unclaimed tasks expire after 7 days. The mall consumer checks the shop behind the link, the daily limit, the price rule and the work again, and the owner approves before anything appears.
+
+**Release order:** do not let MUSE send `product_new` before the mall consumer can take it. The `stock_update` job claims nothing behind an older task of another kind, so one waiting `product_new` stops the stock sync.
+
 ## stock_update (MSS-01, mall stock and price sync)
 
 `muse` may post kind `stock_update` to recipient `mall`; only the `mall` identity can claim and complete it, and `mall` posts nothing. The mall token is an optional third entry of the `TOKENS` secret (`mall:<token>`, 24+ characters, never shared with another identity); the owner creates it and stores it as a Worker secret and in the mall host environment, never in a file, chat or task.

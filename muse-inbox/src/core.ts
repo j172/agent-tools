@@ -75,7 +75,7 @@ export async function postTask(db: Db, who: Identity, a: PostArgs, now: Date): P
   if (new TextEncoder().encode(json).length > cap) return fail('payload_too_large', `max ${cap} bytes`);
   const bad = spec.validate?.(payload, now);
   if (bad) return fail('bad_payload', bad);
-  if (looksLikeSecret(json)) return fail('no_secrets_in_tasks', 'payload looks like it contains a credential; remove it');
+  if (looksLikeSecret(spec.scanView ? JSON.stringify(spec.scanView(payload)) : json)) return fail('no_secrets_in_tasks', 'payload looks like it contains a credential; remove it');
 
   let key: string | null = null;
   if (a.key !== undefined && a.key !== null) {
@@ -120,7 +120,7 @@ export async function expireStale(db: Db, now: Date): Promise<number> {
   const any = new Date(now.getTime() - STALE_PENDING_DAYS * 86400000).toISOString();
   const stuck = new Date(now.getTime() - 86400000).toISOString();
   const a = await db.run(
-    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report','stock_update') AND created_at < ?) OR created_at < ?)",
+    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report','stock_update','product_new') AND created_at < ?) OR created_at < ?)",
     [nowIso, note, any],
   );
   // A claimed task whose lease ran out a day ago and was never picked up again (e.g. nobody polls any more) is closed too.
