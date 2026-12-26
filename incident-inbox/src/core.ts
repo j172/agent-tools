@@ -42,9 +42,17 @@ const claimerSite = (who: Identity): Site | null => (who === 'mallsa' ? 'mall' :
 export interface IncidentArgs {
   site?: unknown; kind?: unknown; severity?: unknown; id?: unknown; consecutive?: unknown;
   firstFailedAt?: unknown; lastSeen?: unknown; summary?: unknown;
+  /** true = the sender says the fault is gone: closes its own ticket. */
+  recovered?: unknown;
 }
 
-export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: Date): Promise<Ok<{ id: number; deduped: boolean }> | Fail> {
+export const RECOVERED_RESOLUTION = 'recovered by sender';
+
+/** What the sender is told about its own ticket: whether it is open, and whether someone has really taken it. */
+type Posted = Ok<{ id: number; deduped: boolean; status: IncidentRow['status']; claimedAt: string | null }>;
+const posted = (id: number, deduped: boolean, status: IncidentRow['status'], claimedAt: string | null): Posted => ({ ok: true, id, deduped, status, claimedAt });
+
+export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: Date): Promise<Posted | Fail> {
   const site = senderSite(who);
   if (!site) return fail('forbidden', `${who} may not post incidents`);
   if (a.site !== site) return fail('bad_site', `${who} may only post site=${site}`);
@@ -57,9 +65,28 @@ export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: 
   if (looksLikeSecret(a.summary) || looksLikeSecret(a.id)) return fail('credential_like_text', 'text that looks like a credential is refused');
 
   const existing = await db.all<IncidentRow>('SELECT * FROM incidents WHERE site = ? AND ext_id = ?', [site, a.id]);
-  if (existing.length) {
-    await db.run('UPDATE incidents SET last_seen = ?, consecutive = ?, severity = ?, summary = ? WHERE id = ?', [a.lastSeen, a.consecutive, a.severity, a.summary, existing[0].id]);
-    return { ok: true, id: existing[0].id, deduped: true };
+  if (a.recovered !== undefined && typeof a.recovered !== 'boolean') return fail('bad_recovered', 'recovered must be true or false');
+  const row0 = existing[0];
+  if (a.recovered === true) {
+    if (!row0) return fail('not_found');
+    // a late "recovered" that is older than the newest report must not close a fault that is back
+    if (row0.status === 'resolved' || Date.parse(a.lastSeen) < Date.parse(row0.last_seen)) return posted(row0.id, true, row0.status, row0.claimed_at);
+    await db.run("UPDATE incidents SET status = 'resolved', resolved_at = ?, resolution = ?, last_seen = ? WHERE id = ?", [now.toISOString(), RECOVERED_RESOLUTION, a.lastSeen, row0.id]);
+    return posted(row0.id, true, 'resolved', row0.claimed_at);
+  }
+  if (row0) {
+    // Back after the repair: seen later than the repair. A late repeat of the old report is not.
+    if (row0.status === 'resolved' && Date.parse(a.lastSeen) > Date.parse(row0.resolved_at ?? '')) {
+      await db.run(
+        "UPDATE incidents SET status = 'open', claimed_by = NULL, claimed_at = NULL, resolved_at = NULL, resolution = NULL, first_failed_at = ?, last_seen = ?, consecutive = ?, severity = ?, summary = ? WHERE id = ?",
+        [a.firstFailedAt, a.lastSeen, a.consecutive, a.severity, a.summary, row0.id],
+      );
+      return posted(row0.id, false, 'open', null); // not a repeat: it is news to the sender
+    }
+    if (row0.status !== 'resolved') {
+      await db.run('UPDATE incidents SET last_seen = ?, consecutive = ?, severity = ?, summary = ? WHERE id = ?', [a.lastSeen, a.consecutive, a.severity, a.summary, row0.id]);
+    }
+    return posted(row0.id, true, row0.status, row0.claimed_at);
   }
   const open = await db.all<{ n: number }>("SELECT COUNT(*) AS n FROM incidents WHERE site = ? AND status != 'resolved'", [site]);
   if (Number(open[0]?.n ?? 0) >= MAX_OPEN_PER_SITE) return fail('too_many_open', `more than ${MAX_OPEN_PER_SITE} unresolved incidents for ${site}`);
@@ -68,7 +95,7 @@ export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: 
     [site, a.id, a.kind, a.severity, a.consecutive, a.firstFailedAt, a.lastSeen, a.summary, 'open', now.toISOString()],
   );
   const row = await db.all<{ id: number }>('SELECT id FROM incidents WHERE site = ? AND ext_id = ?', [site, a.id]);
-  return { ok: true, id: row[0].id, deduped: false };
+  return posted(row[0].id, false, 'open', null);
 }
 
 export interface HeartbeatArgs { site?: unknown; source?: unknown; intervalSeconds?: unknown }

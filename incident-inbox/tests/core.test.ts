@@ -95,3 +95,42 @@ test('retention purges old resolved tickets and heartbeats only', async () => {
   assert.deepEqual((await db.all<any>('SELECT ext_id FROM incidents')).map((r) => r.ext_id), ['keep:open']);
   assert.equal((await db.all('SELECT * FROM heartbeats')).length, 0);
 });
+
+const later = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+test('same fault after the repair opens the ticket again, once; a late repeat of the old report does not', async () => {
+  const db = memDb();
+  const id = ((await postIncident(db, 'health', GOOD, T0)) as any).id;
+  await claimIncident(db, 'hsa', id, later(1));
+  await resolveIncident(db, 'hsa', id, 'restarted', later(5));
+  const late = (await postIncident(db, 'health', { ...GOOD, lastSeen: later(4).toISOString() }, later(6))) as any;
+  assert.deepEqual([late.deduped, late.status], [true, 'resolved']);
+  const back = (await postIncident(db, 'health', { ...GOOD, lastSeen: later(10).toISOString() }, later(10))) as any;
+  assert.deepEqual([back.id, back.deduped, back.status, back.claimedAt], [id, false, 'open', null]);
+  const row = (await listIncidents(db, 'hsa', 'open') as any).incidents[0];
+  assert.deepEqual([row.claimedBy, row.resolvedAt, row.resolution], [null, null, null]);
+});
+
+test('same fault while still open or claimed is a repeat, and the answer says whether it is taken', async () => {
+  const db = memDb();
+  const id = ((await postIncident(db, 'health', GOOD, T0)) as any).id;
+  const open = (await postIncident(db, 'health', GOOD, later(1))) as any;
+  assert.deepEqual([open.deduped, open.status, open.claimedAt], [true, 'open', null]);
+  await claimIncident(db, 'hsa', id, later(2));
+  const taken = (await postIncident(db, 'health', GOOD, later(3))) as any;
+  assert.deepEqual([taken.deduped, taken.status, taken.claimedAt], [true, 'claimed', later(2).toISOString()]);
+  assert.equal(((await listIncidents(db, 'hsa')) as any).incidents.length, 1);
+});
+
+test('recovered closes only the own ticket; unknown id makes nothing; an old recovered does not close a newer report', async () => {
+  const db = memDb();
+  const gone = (min: number) => ({ ...GOOD, recovered: true, lastSeen: later(min).toISOString() });
+  assert.equal(((await postIncident(db, 'health', gone(1), later(1))) as any).error, 'not_found');
+  assert.equal((await db.all('SELECT * FROM incidents')).length, 0);
+  await postIncident(db, 'health', { ...GOOD, lastSeen: later(5).toISOString() }, later(5));
+  assert.equal(((await postIncident(db, 'mall', { ...gone(6), site: 'mall' }, later(6))) as any).error, 'not_found');
+  assert.equal(((await postIncident(db, 'health', gone(4), later(6))) as any).status, 'open');
+  assert.equal(((await postIncident(db, 'health', gone(7), later(7))) as any).status, 'resolved');
+  assert.equal(((await postIncident(db, 'health', gone(8), later(8))) as any).status, 'resolved');
+  assert.equal((await db.all<any>('SELECT resolution FROM incidents'))[0].resolution, 'recovered by sender');
+});

@@ -17,7 +17,7 @@ async function tokens(env: Env): Promise<TokenTable | null> {
   return cache.table;
 }
 
-const statusFor = (f: Fail): number => (f.error === 'forbidden' || f.error === 'bad_site' ? 403 : f.error === 'too_many_open' ? 429 : 400);
+const statusFor = (f: Fail): number => (f.error === 'forbidden' || f.error === 'bad_site' ? 403 : f.error === 'too_many_open' ? 429 : f.error === 'not_found' ? 404 : 400);
 
 export async function handle(request: Request, env: Env, now = new Date()): Promise<Response> {
   const url = new URL(request.url);

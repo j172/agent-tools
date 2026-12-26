@@ -2,7 +2,7 @@
 
 Incident ticket inbox for mall + health (Q1499). Cloudflare Worker + D1 on the free plan, per-identity bearer tokens, built like muse-inbox. Spec: `docs/ops/incident-inbox.md` in the mall repo.
 
-- `POST /incident` (senders `mall`, `health`): `{site, kind, severity, id, consecutive, firstFailedAt, lastSeen, summary}` -> `200 {ok, id, deduped}`; same `id` updates the ticket.
+- `POST /incident` (senders `mall`, `health`): `{site, kind, severity, id, consecutive, firstFailedAt, lastSeen, summary}` -> `200 {ok, id, deduped, status, claimedAt}` (status `open`, `claimed` or `resolved`); same `id` updates the ticket. A report seen after the repair time opens a resolved ticket again (`deduped:false`); an older one does not. `recovered:true` in the body resolves the sender's own ticket (unknown id: `404 not_found`, nothing created).
 - `POST /heartbeat` (senders): `{site, source, intervalSeconds}`.
 - `POST /mcp` (claimers `mallsa`, `hsa`; read-only `routine`): `list_incidents`, `claim_incident`, `resolve_incident`.
 - `GET /health` -> `ok`.
