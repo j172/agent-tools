@@ -26,7 +26,7 @@ Muse's connector calls show **no approval card**: whatever sits in the inbox run
 | Tool | Purpose |
 |---|---|
 | `post_task(to, kind, payload?, key?, not_before?)` | Send a task. Same `key` again returns the existing task (`deduped: true`). `not_before` = ISO time with offset. |
-| `claim_task()` | Take the oldest eligible task addressed to you; leased for `LEASE_SECONDS` (default 600). The reply includes `allowed_actions` text from the server for that kind. |
+| `claim_task(kind?)` | Take the oldest eligible task addressed to you (with `kind`: the oldest of that kind, every other task and its attempts untouched; a kind no sender may post is refused as `unknown_kind`); leased for `LEASE_SECONDS` (default 600). The reply includes `allowed_actions` text from the server for that kind. |
 | `complete_task(id, result?, status?)` | `done` or `failed`. A second call is a no-op returning the stored outcome. |
 | `get_task(id)` / `list_tasks(status?, limit?)` | Tasks you sent or received. |
 

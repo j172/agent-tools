@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import { kindsFor, otherParty, recipientsFor, type Identity } from './kinds.ts';
+import { CLAUDE_KINDS, MALL_KINDS, MUSE_KINDS, kindsFor, otherParty, recipientsFor, type Identity } from './kinds.ts';
 
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_PENDING_PER_SENDER = 100;
@@ -129,24 +129,29 @@ export async function expireStale(db: Db, now: Date): Promise<number> {
 }
 
 /** Take the oldest eligible task addressed to the caller (pending, or claimed with an expired lease). Each identity claims only its own mail (claude: muse's notes/reports). */
-export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: number): Promise<Ok<{ task: (ReturnType<typeof view> & { allowed_actions: string }) | null }> | Fail> {
+export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: number, kind?: unknown): Promise<Ok<{ task: (ReturnType<typeof view> & { allowed_actions: string }) | null }> | Fail> {
+  // With a kind, only tasks of that kind are looked at or changed: everything else keeps its status, lease and attempts.
+  const wanted = kind ?? null;
+  if (wanted !== null && !(typeof wanted === 'string' && [CLAUDE_KINDS, MUSE_KINDS, MALL_KINDS].some((kinds) => Object.hasOwn(kinds, wanted)))) {
+    return fail('unknown_kind', 'no sender may post that kind; leave kind out to take the oldest task of any kind');
+  }
   const nowIso = now.toISOString();
   // fill_stop is server-enforced to ONE attempt: when its lease expires it is failed, never re-issued (it may already have partly run).
   await db.run(
-    "UPDATE tasks SET status = 'failed', result = 'lease expired; fill_stop is never re-issued', completed_at = ? WHERE to_id = ? AND status = 'claimed' AND lease_until <= ? AND kind = 'fill_stop'",
-    [nowIso, who, nowIso],
+    "UPDATE tasks SET status = 'failed', result = 'lease expired; fill_stop is never re-issued', completed_at = ? WHERE to_id = ? AND status = 'claimed' AND lease_until <= ? AND kind = 'fill_stop' AND (? IS NULL OR kind = ?)",
+    [nowIso, who, nowIso, wanted, wanted],
   );
   // A task whose lease expired MAX_ATTEMPTS times is failed instead of looping forever.
   await db.run(
-    "UPDATE tasks SET status = 'failed', result = ?, completed_at = ? WHERE to_id = ? AND status = 'claimed' AND lease_until <= ? AND attempts >= ?",
-    [`lease expired ${MAX_ATTEMPTS} times`, nowIso, who, nowIso, MAX_ATTEMPTS],
+    "UPDATE tasks SET status = 'failed', result = ?, completed_at = ? WHERE to_id = ? AND status = 'claimed' AND lease_until <= ? AND attempts >= ? AND (? IS NULL OR kind = ?)",
+    [`lease expired ${MAX_ATTEMPTS} times`, nowIso, who, nowIso, MAX_ATTEMPTS, wanted, wanted],
   );
   const leaseUntil = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
   const r = await db.all<TaskRow>(
     `UPDATE tasks SET status = 'claimed', claimed_at = ?, lease_until = ?, attempts = attempts + 1
      WHERE id = (SELECT id FROM tasks WHERE to_id = ? AND (status = 'pending' OR (status = 'claimed' AND lease_until <= ?))
-                 AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1) RETURNING *`,
-    [nowIso, leaseUntil, who, nowIso, nowIso],
+                 AND (not_before IS NULL OR not_before <= ?) AND (? IS NULL OR kind = ?) ORDER BY id LIMIT 1) RETURNING *`,
+    [nowIso, leaseUntil, who, nowIso, nowIso, wanted, wanted],
   );
   if (!r[0]) return { ok: true, task: null };
   const spec = kindsFor(r[0].from_id as Identity)[r[0].kind];

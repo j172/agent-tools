@@ -7,7 +7,7 @@ const PROTOCOL = '2025-03-26';
 
 const TOOLS = [
   { name: 'post_task', description: 'Send a task. Same key again returns the existing task.', inputSchema: { type: 'object', properties: { to: { type: 'string' }, kind: { type: 'string' }, payload: { type: 'object' }, key: { type: 'string' }, not_before: { type: 'string' } }, required: ['to', 'kind'] } },
-  { name: 'claim_task', description: 'Take the oldest pending task addressed to you (leased).', inputSchema: { type: 'object', properties: {} } },
+  { name: 'claim_task', description: 'Take the oldest pending task addressed to you (leased). With kind, the oldest of that kind; other tasks are left alone.', inputSchema: { type: 'object', properties: { kind: { type: 'string' } } } },
   { name: 'complete_task', description: 'Report the result (done or failed). A second call is a no-op.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, result: { type: 'string' }, status: { type: 'string', enum: ['done', 'failed'] } }, required: ['id'] } },
   { name: 'get_task', description: 'Look up a task you sent or received.', inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } },
   { name: 'list_tasks', description: 'List tasks you sent or received.', inputSchema: { type: 'object', properties: { status: { type: 'string' }, limit: { type: 'integer' } } } },
@@ -34,7 +34,7 @@ export async function handleRpc(db: Db, who: Identity, rpc: Rpc, now: Date, leas
       const a = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
       let r;
       if (name === 'post_task') r = await postTask(db, who, a, now);
-      else if (name === 'claim_task') r = await claimTask(db, who, now, leaseSeconds);
+      else if (name === 'claim_task') r = await claimTask(db, who, now, leaseSeconds, a.kind);
       else if (name === 'complete_task') r = await completeTask(db, who, a.id, a.result, a.status, now);
       else if (name === 'get_task') r = await getTask(db, who, a.id);
       else if (name === 'list_tasks') r = await listTasks(db, who, a.status, a.limit);
