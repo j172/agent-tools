@@ -1,0 +1,19 @@
+{
+  "out": "",
+  "userAgent": "example-research-bot/1.0",
+  "ownHosts": ["*.example.com", "api.github.com"],
+  "roles": [
+    { "role": "lead", "name": "\\blead\\b" },
+    { "role": "reviewer", "name": "\\breviewer\\b" },
+    { "role": "worker", "name": "\\bworker" }
+  ],
+  "folders": [{ "role": "lead", "dir": "-lead$" }],
+  "defaultRole": "worker",
+  "language": { "ownerRole": "lead" },
+  "mainPushRoles": ["lead"],
+  "envReadExemptCommands": "\\.env\\.shared",
+  "envReadExemptPaths": "\\.env\\.shared",
+  "approvalPhrases": "the boss said yes",
+  "conditionPhrases": "not yet",
+  "decisionReference": "DEC-\\d+"
+}
