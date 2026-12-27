@@ -28,7 +28,7 @@ test('checkout of named paths below .scratch/ passes; every wider checkout stays
   for (const c of [
     'git checkout -- .scratch/a/issues/01.md',
     'git checkout origin/main -- .scratch/a/01.md .scratch/b-2/02.md',
-    'git -C C:/work/p-wt/pg1 checkout origin/main -- .scratch/a',
+    'git -C C:/work/p-wt/lane-a checkout origin/main -- .scratch/a',
     'git checkout -- .scratch/a/01.md && git status',
     'git checkout -- .scratch/a/01.md\ngit status',
   ]) assert.equal(bash(c), null, c);
@@ -38,7 +38,7 @@ test('checkout of named paths below .scratch/ passes; every wider checkout stays
     'git checkout -- .scratch', 'git checkout -- .scratch/', 'git checkout -- .scratch/.', 'git checkout -- .scratch//', 'git checkout -- .scratch/*',
     'git checkout -- .scratch/..', 'git checkout -- .scratch/a/../..', 'git checkout -- .scratch/../src', 'git checkout -- .scratchy/a', 'git checkout -- .scratch/a$(x)',
     'git checkout -f -- .scratch/a', 'git checkout --force -- .scratch/a', 'git checkout -- .scratch/a && git checkout .', 'git checkout -- .scratch/a\ngit checkout -- .',
-    'git checkout -- .scratch/a &>x .', 'git checkout -- .scratch/a >x .', 'git checkout -- .scratch/a 2>&1 .', // a redirect does not end the command (SA4)
+    'git checkout -- .scratch/a &>x .', 'git checkout -- .scratch/a >x .', 'git checkout -- .scratch/a 2>&1 .', // a redirect does not end the command
     'git restore .',
   ]) assert.ok(bash(c), c);
 });
