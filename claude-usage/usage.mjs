@@ -30,11 +30,11 @@ export function claudeStatus(file = STATUS_FILE, settings = {}, now = Date.now()
   } catch {
     return { error: `no ${file} yet: set statusline.mjs as the status line, then wait for the next Claude Code reply` };
   }
-  const at = Date.parse(data.observedAtUtc);
+  const at = Date.parse(data.observed_at);
   // resets_at is documented as Unix seconds
-  const view = (w) => (w ? { usedPercent: Math.round(w.used * 10) / 10, resetsAt: w.resetsAt ? formatTime(w.resetsAt * 1000, settings) : null } : null);
+  const view = (w) => (w ? { usedPercent: Math.round(w.used_percentage * 10) / 10, resetsAt: w.resets_at ? formatTime(w.resets_at * 1000, settings) : null } : null);
   const ageMinutes = Math.round((now - at) / 60000);
-  return { file, observedAt: formatTime(at, settings), ageMinutes, stale: ageMinutes > STALE_MINUTES, model: data.model, fiveHour: view(data.fiveHour), weekly: view(data.sevenDay) };
+  return { file, observedAt: formatTime(at, settings), ageMinutes, stale: ageMinutes > STALE_MINUTES, model: data.model, fiveHour: view(data.rate_limits?.five_hour), weekly: view(data.rate_limits?.seven_day) };
 }
 
 /** The text of `agy usage --json` -> { pool: [{ window, remainingPercent, resetsAt }] }. */

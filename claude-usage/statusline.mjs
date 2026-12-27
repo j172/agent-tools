@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 export const STATUS_FILE = path.join(os.homedir(), '.claude', 'usage-status.json');
 
-const readWindow = (w) => (w && Number.isFinite(w.used_percentage) ? { used: w.used_percentage, resetsAt: w.resets_at ?? null } : null);
+const readWindow = (w) => (w && Number.isFinite(w.used_percentage) ? { used_percentage: w.used_percentage, resets_at: w.resets_at ?? null } : null);
 
 /** null when the input has no usage numbers: the last known ones are then left in place. */
 export function record(input, now = new Date()) {
@@ -21,13 +21,16 @@ export function record(input, now = new Date()) {
     // not JSON: nothing to record
     return null;
   }
-  const fiveHour = readWindow(data?.rate_limits?.five_hour);
-  const sevenDay = readWindow(data?.rate_limits?.seven_day);
-  if (!fiveHour && !sevenDay) return null;
-  return { observedAtUtc: now.toISOString(), fiveHour, sevenDay, model: data.model?.display_name || data.model?.id || null };
+  const five_hour = readWindow(data?.rate_limits?.five_hour);
+  const seven_day = readWindow(data?.rate_limits?.seven_day);
+  if (!five_hour && !seven_day) return null;
+  return { observed_at: now.toISOString(), rate_limits: { five_hour, seven_day }, model: data.model?.display_name || data.model?.id || null };
 }
 
-export const line = (r) => [r?.fiveHour && `5h ${Math.round(r.fiveHour.used)}%`, r?.sevenDay && `wk ${Math.round(r.sevenDay.used)}%`].filter(Boolean).join(' | ');
+export function line(r) {
+  const { five_hour, seven_day } = r?.rate_limits ?? {};
+  return [five_hour && `5h ${Math.round(five_hour.used_percentage)}%`, seven_day && `wk ${Math.round(seven_day.used_percentage)}%`].filter(Boolean).join(' | ');
+}
 
 /** Written whole, then renamed into place, so a reader never sees half a file. A failed write is skipped: the next reply writes again. */
 export function save(r, file = STATUS_FILE) {

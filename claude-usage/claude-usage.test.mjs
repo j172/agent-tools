@@ -15,15 +15,15 @@ const input = JSON.stringify({ model: { display_name: 'Model X' }, cwd: '/privat
 const settings = loadSettings(path.join(import.meta.dirname, 'config.example.json'));
 
 test('record: keeps only the usage numbers, the model and the time', () => {
-  assert.deepEqual(record(input, AT), { observedAtUtc: AT.toISOString(), fiveHour: { used: 23.45, resetsAt: RESET }, sevenDay: { used: 0, resetsAt: RESET }, model: 'Model X' });
+  assert.deepEqual(record(input, AT), { observed_at: AT.toISOString(), rate_limits: { five_hour: { used_percentage: 23.45, resets_at: RESET }, seven_day: { used_percentage: 0, resets_at: RESET } }, model: 'Model X' });
   assert.equal(line(record(input, AT)), '5h 23% | wk 0%');
 });
 
 test('record: no usage numbers or bad input records nothing; one window may be absent', () => {
   for (const bad of ['', 'x', '{}', '{"rate_limits":{}}', 'null']) assert.equal(record(bad), null, bad);
   const one = record('{"rate_limits":{"seven_day":{"used_percentage":41}}}', AT);
-  assert.equal(one.fiveHour, null);
-  assert.deepEqual(one.sevenDay, { used: 41, resetsAt: null });
+  assert.equal(one.rate_limits.five_hour, null);
+  assert.deepEqual(one.rate_limits.seven_day, { used_percentage: 41, resets_at: null });
   assert.equal(line(one), 'wk 41%');
   assert.equal(line(null), '');
 });
