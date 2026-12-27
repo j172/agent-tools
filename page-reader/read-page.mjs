@@ -57,6 +57,7 @@ export function parseArgs(argv) {
   o.max = Number(o.max);
   if (!Number.isInteger(o.max) || o.max < 1) throw new Error('--max needs a whole number');
   if (!o.userAgent.trim()) throw new Error('--user-agent must not be empty');
+  refuseBrowserName(o.userAgent);
   o.match = o.match === null ? null : new RegExp(o.match);
   return o;
 }
@@ -136,7 +137,13 @@ export function judge({ status, title, text, hasPassword, hasChallenge }) {
   return null;
 }
 
+/** The reader never passes itself off as a person's browser. */
+function refuseBrowserName(userAgent) {
+  if (/mozilla\//i.test(userAgent)) throw new Error('--user-agent must say honestly that you are a bot; a "Mozilla/" browser name is refused');
+}
+
 async function visit(chromium, o, isBlocked) {
+  refuseBrowserName(o.userAgent); // also for callers that do not go through parseArgs
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
     const context = await browser.newContext({ userAgent: o.userAgent, locale: o.locale, viewport: { width: 1200, height: 1400 }, acceptDownloads: false });

@@ -38,7 +38,7 @@ test('arguments: one public address, honest default name, bad input is refused',
   const o = parseArgs(['https://example.com/a#part', 'x+', '--images', '--max', '50']);
   assert.deepEqual([o.url, o.match.source, o.images, o.max, o.userAgent], ['https://example.com/a', 'x+', true, 50, DEFAULT_USER_AGENT]);
   assert.equal(parseArgs(['https://example.com', '--user-agent', 'my-bot/2']).userAgent, 'my-bot/2');
-  for (const bad of [[], ['file:///c:/x'], ['https://u:p@example.com'], ['https://a.test', 'x', 'y'], ['https://a.test', '--max', 'z'], ['https://a.test', '('], ['https://a.test', '--nope'], ['https://a.test', '--match'], ['https://a.test', '--user-agent', ' ']]) {
+  for (const bad of [[], ['file:///c:/x'], ['https://u:p@example.com'], ['https://a.test', 'x', 'y'], ['https://a.test', '--max', 'z'], ['https://a.test', '('], ['https://a.test', '--nope'], ['https://a.test', '--match'], ['https://a.test', '--user-agent', ' '], ['https://a.test', '--user-agent', 'Mozilla/5.0 (Windows NT 10.0)'], ['https://a.test', '--user-agent', 'my-bot/1.0 mozilla/5.0']]) {
     assert.throws(() => parseArgs(bad), undefined, bad.join(' '));
   }
 });

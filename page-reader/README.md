@@ -12,7 +12,7 @@ node page-reader/read-page.mjs https://example.com/news --match "2030|release" -
 | `--match <regex>` | print only the lines that match (a second plain argument does the same) |
 | `--images` | also list pictures wider than 200 px |
 | `--max <n>` | print at most `n` characters (default 8000) |
-| `--user-agent <name>` | default `data-research-bot/1.0`; use a name that says honestly that you are a bot |
+| `--user-agent <name>` | default `data-research-bot/1.0`; use a name that says honestly that you are a bot; a `Mozilla/` browser name is refused |
 | `--locale <tag>` | browser language, default `ja-JP` |
 | `--playwright <dir>` | project whose Playwright is used; default is the current folder |
 
