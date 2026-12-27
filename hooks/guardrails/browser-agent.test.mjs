@@ -91,6 +91,16 @@ test('the honest agent, our own hosts, and texts that only mention a browser age
   assert.equal(run("$b = @'\ncurl -A Mozilla/5.0 https://example.org\n'@\nSet-Content note.md $b", 'PowerShell'), null);
 });
 
+test('a referer is not the address fetched, and many switches do not hang the hook', () => {
+  for (const c of ['curl -A "Mozilla/5.0" -e http://localhost/ example.org/page', 'curl -A "Mozilla/5.0" --referer=https://shop.example.net/ example.org/page']) {
+    assert.match(run(c) ?? '', refused, c);
+  }
+  const started = Date.now();
+  run(`python ${'-X '.repeat(60)}x`);
+  run(`node ${'--import '.repeat(60)}x`);
+  assert.ok(Date.now() - started < 1000);
+});
+
 test('own hosts come from the config', () => {
   assert.deepEqual(normalizeConfig({ ownHosts: ['a.example'] }).ownHosts, ['a.example']);
   assert.deepEqual(normalizeConfig({ ownHosts: 'a.example' }).ownHosts, []);

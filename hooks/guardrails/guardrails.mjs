@@ -255,11 +255,11 @@ const AGENT_SET = [
 const SHELL_AGENT_SET = new RegExp(String.raw`(?:^|\s)-[a-zA-Z]*[AU]\s*["']${BROWSER}`, 'm');
 const RUNNER = /^(?:python[\d.]*|py|node|deno|bun|tsx|bash|sh|zsh|pwsh|powershell)$/i;
 // The script is the first argument that is not a switch. Code given in place (-c, -e, -m, -p, -Command, -) is not a file.
-const SCRIPT_ARG = /^(?:[ \t]+(?!-(?:[cemp]|-eval|-print|Command)?(?:\s|$))(?:-X[ \t]+\S+|--?(?:import|require|ExecutionPolicy|env-file)[ \t]+\S+|-[\w-]+(?:=\S+)?))*[ \t]+(?:"([^"\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))"|'([^'\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))'|([^\s"'<>-][^\s"'<>]*\.(?:py|mjs|cjs|js|mts|ts|sh|ps1)))(?=\s|$)/i;
+const SCRIPT_ARG = /^(?:[ \t]+(?!-(?:[cemp]|-eval|-print|Command)?(?:\s|$))(?:-X[ \t]+\S+|--?(?:import|require|ExecutionPolicy|env-file)[ \t]+\S+|-(?!(?:X|-?(?:import|require|ExecutionPolicy|env-file))(?=\s|$))[\w-]+(?:=\S+)?))*[ \t]+(?:"([^"\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))"|'([^'\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))'|([^\s"'<>-][^\s"'<>]*\.(?:py|mjs|cjs|js|mts|ts|sh|ps1)))(?=\s|$)/i;
 const SCRIPT_LIMIT = 256 * 1024;
 
 /** Text with the addresses that are not fetched taken out: the page a crawler names inside its agent, Referer and Origin. */
-const fetchedPart = (text) => String(text).replace(/\+https?:\/\/[^\s;)"']+/gi, ' ').replace(/\b(?:referer|referrer|origin)["']?\s*[:=]\s*["']?https?:\/\/[^\s"']+/gi, ' ');
+const fetchedPart = (text) => String(text).replace(/\+https?:\/\/[^\s;)"']+/gi, ' ').replace(/(?:^|\s)(?:-e|--referer)(?:\s+|=)?["']?https?:\/\/[^\s"']*/g, ' ').replace(/\b(?:referer|referrer|origin)["']?\s*[:=]\s*["']?https?:\/\/[^\s"']+/gi, ' ');
 
 /** The hosts of the http addresses written in a text. A host held in a variable comes out as it is written. */
 function hostsIn(text) {
