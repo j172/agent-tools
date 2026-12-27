@@ -205,12 +205,16 @@ export function statements(command) {
     });
   const out = [''];
   let quote = '';
+  // The quote each open bracket was written in: "$(...)" goes back into its string when it closes.
+  const outer = [];
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (quote) {
       if (ch === quote) quote = '';
-      else if (quote === '"' && ch === '$' && text[i + 1] === '(') { quote = ''; out.push(''); i += 1; continue; }
-    } else if (ch === '"' || ch === "'") quote = ch;
+      else if (quote === '"' && ch === '$' && text[i + 1] === '(') { outer.push(quote); quote = ''; out.push(''); i += 1; continue; }
+    } else if (ch === '(') { outer.push(''); out.push(''); continue; }
+    else if (ch === ')') { quote = outer.pop() ?? ''; out.push(''); continue; }
+    else if (ch === '"' || ch === "'") quote = ch;
     else if ((ch === '\\' || ch === '`') && text[i + 1] === '\n') { out[out.length - 1] += ' '; i += 1; continue; }
     else if (';|&\n(){}'.includes(ch) && !(ch === '&' && !out.at(-1).trim())) { out.push(''); continue; }
     out[out.length - 1] += ch;
@@ -269,13 +273,16 @@ function ownHost(host, own) {
 
 /** True unless the addresses in sight are all ours. The nearest text that has any address decides. */
 function foreign(own, ...texts) {
+  // Where a text has no http address, an own host written bare ("localhost:3000/x") passes.
+  const names = ['localhost', '127.0.0.1', ...own].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const bare = new RegExp(String.raw`(?:^|[\s"'=])(?:[\w-]+\.)*(?:${names})(?=$|[:/\s"'])`, 'i');
   for (const text of texts) {
     const hosts = hostsIn(text);
     if (hosts.length) return hosts.some((host) => !ownHost(host, own));
+    if (bare.test(text)) return false;
   }
-  // No http address: an own host written bare ("localhost:3000/x") passes, anything unknown does not.
-  const names = ['localhost', '127.0.0.1', ...own].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return !new RegExp(String.raw`(?:^|[\s"'=])(?:[\w-]+\.)*(?:${names})(?=$|[:/\s"'])`, 'i').test(texts.at(-1));
+  // Nothing says where it goes.
+  return true;
 }
 
 /** True when a script's text sets a browser's agent: written in place, or held in a name that is then given as the agent. */
@@ -297,7 +304,7 @@ function scriptSetsBrowserAgent({ head, rest }, command, own, read, cwd, depth) 
   const match = SCRIPT_ARG.exec(after);
   const file = match?.[1] ?? match?.[2] ?? match?.[3];
   // Tests hold agent strings as data.
-  if (!file || /\.test\.|(?:^|[\\/])tests?[\\/]/i.test(file)) return false;
+  if (!file || /\.test\.|(?:^|[\\/])tests?[\\/]/i.test(file) || new RegExp(ENV_FILE).test(` ${file}`)) return false;
   const moved = [...command.matchAll(/(?:^|[;&|\n]\s*)(?:cd|Set-Location|pushd)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/gi)].at(-1);
   const base = moved ? resolve(cwd, winPath(moved[1] ?? moved[2] ?? moved[3])) : cwd;
   const text = read(resolve(base, winPath(file)));
@@ -400,7 +407,10 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const inside = inProject(fullDir, cfg);
 
   if (fetchesVideoHost(cmd)) return 'Q2850: official interface only.';
-  if (fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript })) return "Q3170: a fetch from a host that is not ours may not carry a browser's user agent; use data-research-bot/1.0, and if the host refuses that, note it in HOST-NOTES and take another source.";
+  // The hook allows the call when check() throws, so a fault in this rule must not skip the ones below.
+  let asBrowser = false;
+  try { asBrowser = fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript }); } catch { asBrowser = false; }
+  if (asBrowser) return "Q3170: a fetch from a host that is not ours may not carry a browser's user agent; use data-research-bot/1.0, and if the host refuses that, note it in HOST-NOTES and take another source.";
   if (cfg.blockWikiRawUrl && wikiRawUrl(cmd)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 
   const git = (re) => new RegExp(String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+` + re).test(c);

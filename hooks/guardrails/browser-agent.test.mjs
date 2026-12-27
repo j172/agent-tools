@@ -28,6 +28,7 @@ test('a browser agent to a host that is not ours is refused', () => {
     "node remote.mjs 'curl -s -A \"Mozilla/5.0\" https://example.org'",
     "python -c \"import subprocess; subprocess.run(['curl','-sA','Mozilla/5.0','https://example.org'])\"",
     'echo https://example.org | xargs curl -A "Mozilla/5.0"',
+    'ls "$(git rev-parse --git-common-dir)/hooks"; S="x"; curl -A "Mozilla/5.0" -o "$S/a" "https://example.org/a?id=1"',
     'curl -A "Mozilla/5.0" https://shop.example.net.evil.org/',
     'curl -A "Mozilla/5.0" https://shop.example.net/a https://example.org/b',
     'curl -A "Mozilla/5.0" -e x -H "Referer: https://shop.example.net/" https://example.org',
@@ -75,6 +76,7 @@ test('the honest agent, our own hosts, and texts that only mention a browser age
     'curl -A data-research-bot/1.0 https://example.org/Chrome/120.0/notes',
     `grep -rn "User-Agent: ${UA}" logs/`,
     'echo \'curl -A "Mozilla/5.0" https://example.org\'',
+    'curl -A "Mozilla/5.0" localhost:3381/news; git commit -m "see https://example.org"',
     'git commit -m "guard: curl -A Mozilla/5.0 https://example.org is refused"',
     "git commit -m \"$(cat <<'EOF'\ncurl -A Mozilla/5.0 https://example.org\nEOF\n)\"",
     "cat > t.test.mjs <<'EOF'\nfetch('https://example.org',{headers:{'user-agent':'Mozilla/5.0'}})\nEOF",
@@ -111,6 +113,17 @@ test('a script file that sets a browser agent is found when it is run', () => {
     assert.match(run(c, 'Bash', { readScript }) ?? '', refused, c);
   }
   assert.match(run('pwsh -File get.ps1', 'PowerShell', { readScript }) ?? '', refused);
+  // No address in sight: a script in program code is refused, a shell script is left to the trace check.
+  assert.match(run('node args.mjs', 'Bash', { readScript }) ?? '', refused);
+  files['unseen.sh'] = 'curl -A "Mozilla/5.0" "$1"';
+  assert.equal(run('bash unseen.sh', 'Bash', { readScript }), null);
+  // An env-named file is never opened.
+  const opened = [];
+  run('bash .env.sh', 'Bash', { readScript: (path) => { opened.push(path); return ''; } });
+  assert.deepEqual(opened, []);
+  // A fault in this rule leaves the other rules working.
+  const broken = () => { throw new Error('read failed'); };
+  assert.match(run('node get.mjs; git reset --hard', 'Bash', { readScript: broken }) ?? '', /reset --hard/);
   files['mixed.sh'] = "SITE=\"${SITE:-https://shop.example.net}\"\nUA='Mozilla/5.0'\ncurl -sS https://api.example.org/purge\nGURL=$(site-tool url)\ncurl -A \"$UA\" \"$SITE/a\" \"$GURL\"";
   assert.equal(run('bash mixed.sh', 'Bash', { readScript }), null);
   assert.equal(run('python - <<\'EOF\'\nopen("get.py").read()\nEOF', 'Bash', { readScript }), null);
