@@ -25,7 +25,7 @@ test('a fetching command that names a video host is refused', () => {
     'npx firecrawl scrape https://youtu.be/abc',
     'npx playwright screenshot https://youtube.com a.png',
     'U=https://youtu.be/abc; curl -s "$U"',
-  ]) assert.match(blocked(c) ?? '', /Q2850: official interface only/, c);
+  ]) assert.match(blocked(c) ?? '', /only through its official interface/, c);
   for (const c of [
     'Invoke-WebRequest -Uri https://www.youtube.com/watch?v=abc',
     '$r = iwr https://youtu.be/abc',
@@ -35,7 +35,7 @@ test('a fetching command that names a video host is refused', () => {
     "@'\nimport urllib.request\nurllib.request.urlopen('https://youtube.com')\n'@ | python -",
     'pwsh -Command "iwr https://youtube.com"',
     'curl `\n  https://youtube.com',
-  ]) assert.match(blocked(c, 'PowerShell') ?? '', /Q2850/, c);
+  ]) assert.match(blocked(c, 'PowerShell') ?? '', /official interface/, c);
 });
 
 test('the data interface, links in text, commits and tests, and other work pass', () => {
