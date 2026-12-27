@@ -87,7 +87,7 @@ test('ua: a call to another host needs the configured agent; our own hosts and t
   const ua = (c, s = settings) => checkUa([say('x', [bash(c)])], { settings: s }).length;
   assert.equal(ua('curl -s https://other.test/x'), 1);
   assert.equal(ua('curl -s -A "example-research-bot/1.0" https://other.test/x'), 0);
-  assert.equal(ua('curl http://localhost:3381/'), 0);
+  assert.equal(ua('curl http://localhost:8080/'), 0);
   assert.equal(ua('git commit -m "use curl https://a.test"'), 0);
   assert.equal(ua('curl -s https://www.example.com/x https://example.com/y https://api.github.com/rate_limit'), 0);
   assert.equal(ua('curl -s https://example.com/a https://other.test/b'), 1);
