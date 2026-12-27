@@ -20,6 +20,10 @@ test('a fetching command that names a video host is refused', () => {
     'echo https://youtu.be/abc | xargs curl',
     'echo "$(curl -s https://youtube.com)"',
     'yt-dlp https://youtu.be/abc',
+    'agent-browser open https://youtube.com/watch?v=abc',
+    'npx -y firecrawl-cli@1 scrape https://youtu.be/abc',
+    'npx firecrawl scrape https://youtu.be/abc',
+    'npx playwright screenshot https://youtube.com a.png',
     'U=https://youtu.be/abc; curl -s "$U"',
   ]) assert.match(blocked(c) ?? '', /Q2850: official interface only/, c);
   for (const c of [
@@ -45,6 +49,8 @@ test('the data interface, links in text, commits and tests, and other work pass'
     'echo "watch https://youtube.com/abc"',
     'grep -rn "youtube.com" app',
     'node --test tests/player.test.mjs',
+    'npx eslint app/youtube.ts',
+    'npm exec tsc -- --noEmit',
     'curl https://example.com && echo youtube.com',
     'gh pr create --body "embeds youtube-nocookie.com"',
   ]) assert.equal(blocked(c), null, c);

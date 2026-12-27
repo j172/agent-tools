@@ -186,9 +186,9 @@ export function stopCheck(ctx = {}, deps = {}) {
 // Video pages are read through the official interface only: a command that fetches may not name these hosts. The data
 // interface on googleapis.com, and a link written in text, a commit or a test, pass.
 const VIDEO_HOST = /(?<![a-z0-9-])(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?![a-z0-9-]|\.[a-z0-9])/i;
-const FETCHER = /^(?:curl|wget|aria2c|yt-dlp|youtube-dl|python[\d.]*|py|node|deno|bun|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer)$/i;
+const FETCHER = /^(?:curl|wget|aria2c|yt-dlp|youtube-dl|python[\d.]*|py|node|deno|bun|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|agent-browser|firecrawl|playwright|playwright-cli|tsx)$/i;
 const SHELL = /^(?:bash|sh|zsh|pwsh|powershell|cmd)$/i;
-const PREFIX = /^\s*(?:(?:sudo|nohup|time|env|xargs|then|do|else|rtk(?:\s+(?:bypass|proxy))?|timeout\s+\S+|\$[\w:]+\s*=|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)|-\S+)(?:\s+|(?<==)\s*)|&\s*)*/i;
+const PREFIX = /^\s*(?:(?:sudo|nohup|time|env|xargs|then|do|else|rtk(?:\s+(?:bypass|proxy))?|npx|bunx|pnpm\s+(?:dlx|exec)|yarn\s+dlx|npm\s+exec|timeout\s+\S+|\$[\w:]+\s*=|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)|-\S+)(?:\s+|(?<==)\s*)|&\s*)*/i;
 
 /** The command's statements: split on unquoted ; | & line ends and brackets. A heredoc or here-string stays only with a statement that runs code. */
 export function statements(command) {
@@ -228,7 +228,7 @@ export function fetchesVideoHost(command, depth = 0) {
   const uses = (statement) => held.some((name) => new RegExp(String.raw`\$(?:env:)?\{?${name}\b`).test(statement));
   return statements(whole).some((statement) => {
     const rest = statement.replace(PREFIX, '');
-    const head = (/^["']?([^\s"']+)/.exec(rest)?.[1] ?? '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+    const head = (/^["']?([^\s"']+)/.exec(rest)?.[1] ?? '').split(/[\\/]/).pop().replace(/\.exe$/i, '').replace(/(?<=.)@[\w.-]+$/, '').replace(/^(firecrawl|agent-browser|playwright)-(?:cli|mcp)$/i, '$1');
     if (SHELL.test(head) && depth < 3) {
       const inner = /\s(?:-[a-z]*c|-command|\/{1,2}c)\s+([\s\S]+)$/i.exec(rest)?.[1];
       return fetchesVideoHost(inner ? inner.trim().replace(/^(["'])([\s\S]*)\1$/, '$2') : rest.slice(head.length), depth + 1);
