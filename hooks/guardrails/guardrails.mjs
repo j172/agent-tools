@@ -170,6 +170,60 @@ export function stopCheck(ctx = {}, deps = {}) {
   return `Stop blocked (attempt ${n}/${STOP_BUDGET}): these checks are red. Fix them, or after ${STOP_BUDGET} attempts report the failure to ${cfg.escalateTo}.\n${tail}`;
 }
 
+// Video pages are read through the official interface only: a command that fetches may not name these hosts. The data
+// interface on googleapis.com, and a link written in text, a commit or a test, pass.
+const VIDEO_HOST = /(?<![a-z0-9-])(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?![a-z0-9-]|\.[a-z0-9])/i;
+const FETCHER = /^(?:curl|wget|aria2c|yt-dlp|youtube-dl|python[\d.]*|py|node|deno|bun|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer)$/i;
+const SHELL = /^(?:bash|sh|zsh|pwsh|powershell|cmd)$/i;
+const PREFIX = /^\s*(?:(?:sudo|nohup|time|env|xargs|then|do|else|rtk(?:\s+(?:bypass|proxy))?|timeout\s+\S+|\$[\w:]+\s*=|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)|-\S+)(?:\s+|(?<==)\s*)|&\s*)*/i;
+
+/** The command's statements: split on unquoted ; | & line ends and brackets. A heredoc or here-string stays only with a statement that runs code. */
+export function statements(command) {
+  const bodies = [];
+  const keep = (opening, body) => { bodies.push({ opening, body }); return ` \u0001${bodies.length - 1}\u0001 `; };
+  const text = String(command ?? '').replace(/\r\n/g, '\n')
+    .replace(/^([^\n]*?)<<-?[ \t]*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?\n)??[ \t]*\3(?=\n|\)|$)/gm, (_, head, q, tag, rest, body) => `${head}${keep(head, body ?? '')}${rest}`)
+    // A here-string piped into an interpreter is that interpreter's program.
+    .replace(/@(['"])\n([\s\S]*?)\n\1@([^\n]*)/g, (_, q, body, rest) => {
+      const runner = /^\s*\|\s*(python[\d.]*|py|node|deno|bun|bash|sh|pwsh|powershell)\b/i.exec(rest)?.[1];
+      return runner ? `${runner} ${keep(runner, body)}${rest}` : `${keep('', body)}${rest}`;
+    });
+  const out = [''];
+  let quote = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else if (quote === '"' && ch === '$' && text[i + 1] === '(') { quote = ''; out.push(''); i += 1; continue; }
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if ((ch === '\\' || ch === '`') && text[i + 1] === '\n') { out[out.length - 1] += ' '; i += 1; continue; }
+    else if (';|&\n(){}'.includes(ch) && !(ch === '&' && !out.at(-1).trim())) { out.push(''); continue; }
+    out[out.length - 1] += ch;
+  }
+  return out.map((s) => s.replace(/\u0001(\d+)\u0001/g, (_, n) => {
+    const { opening, body } = bodies[Number(n)];
+    return /\b(?:python[\d.]*|py|node|deno|bun|bash|sh|pwsh|powershell)\b/i.test(`${opening} ${s}`) ? ` ${body}` : ' ';
+  }));
+}
+
+/** True when a fetching command names a video host. */
+export function fetchesVideoHost(command, depth = 0) {
+  const whole = String(command ?? '');
+  if (!VIDEO_HOST.test(whole)) return false;
+  if (/\.(?:Download(?:String|File|Data)|OpenRead|Get(?:String|Stream|ByteArray)?Async)\w*\s*\(\s*['"][^'"]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/i.test(whole)) return true;
+  return statements(whole).some((statement) => {
+    const rest = statement.replace(PREFIX, '');
+    const head = (/^["']?([^\s"']+)/.exec(rest)?.[1] ?? '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+    if (SHELL.test(head) && depth < 3) {
+      const inner = /\s(?:-[a-z]*c|-command|\/{1,2}c)\s+([\s\S]+)$/i.exec(rest)?.[1];
+      return fetchesVideoHost(inner ? inner.trim().replace(/^(["'])([\s\S]*)\1$/, '$2') : rest.slice(head.length), depth + 1);
+    }
+    if (!FETCHER.test(head)) return false;
+    // "... | xargs curl": the address stands in an earlier statement.
+    return VIDEO_HOST.test(statement) || /\bxargs\b/.test(statement);
+  });
+}
+
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
 export function check(toolName, toolInput = {}, ctx = {}) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
@@ -189,6 +243,7 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
 
+  if (fetchesVideoHost(cmd)) return 'Q2850: official interface only.';
   if (cfg.blockWikiRawUrl && wikiRawUrl(cmd)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 
   const git = (re) => new RegExp(String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+` + re).test(c);
