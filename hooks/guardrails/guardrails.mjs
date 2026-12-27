@@ -237,7 +237,8 @@ function innerShell(tool, args, ps) {
   if (/^(?:bash|sh|zsh|dash|ksh)$/.test(tool)) {
     const k = args.findIndex((a) => /^-[a-z]*c$/.test(a));
     if (k >= 0) return { script: args[k + 1] ?? '', ps: false };
-    return args.every((a, i) => args[i - 1] === '<<<' || /^-|^<|^\/dev\/stdin$/.test(a)) ? { stdin: true } : null;
+    // -s reads the script from standard input, whatever arguments follow
+    return args.some((a) => /^-[a-z]*s[a-z]*$/.test(a)) || args.every((a, i) => args[i - 1] === '<<<' || /^-|^<|^\/dev\/stdin$/.test(a)) ? { stdin: true } : null;
   }
   if (tool === 'cmd') {
     const k = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
@@ -266,7 +267,9 @@ export function linkedInstall(command, cwd, shell = 'Bash') {
 
 function scan(src, ps, at, depth) {
   if (depth > 5) return null;
-  let { segments, ok } = parseShell(src, ps);
+  let segments, ok = false;
+  // The hook fails open, so a parser crash must not switch this rule (or the ones after it) off.
+  try { ({ segments, ok } = parseShell(src, ps)); } catch { ok = false; }
   // Unbalanced quotes: read every piece as a command, which refuses more rather than less.
   if (!ok) segments = src.split(/&&|\|\||[;&\n|()]/).map((p) => ({ words: (p.match(/[^\s"']+/g) ?? []), subs: [], bodies: [] }));
   const readsStdin = segments.some((g) => { const w = unwrap(g.words); return innerShell(toolOf(w), w.slice(1), ps)?.stdin; });
