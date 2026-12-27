@@ -2,7 +2,8 @@
 // Claude Code guardrail hook, shared across projects. Per-project policy lives in
 // <project>/.agents/guardrails.config.json (see config.example.json); this file holds no project names.
 // Always blocks (every project): git reset --hard, git clean (except a dry run), force push, git branch -D,
-//   git worktree remove --force, git checkout/restore/switch that discards the working tree, reading or naming .env files.
+//   git worktree remove --force, git checkout/restore/switch that discards the working tree, reading or naming .env files,
+//   a fetching command that names a video page host, or that carries a browser's user agent to a host that is not ours.
 // Blocks by config: pushing protected branches (except from allowed worktree folder names), merging PRs (same),
 //   editing forbidden paths, editing an existing tracked test file the ticket did not list, ports per worktree-name pattern.
 // Stop hook (config stopGate): red `npm run typecheck` or red changed tests block finishing, at most STOP_BUDGET times in a row.
@@ -10,7 +11,7 @@
 // It only ever ADDS blocks. Exit 2 + stderr = block; exit 0 = allow. No network, no secrets read.
 // Input: Claude Code hook JSON on stdin ({ tool_name, tool_input, cwd, hook_event_name }).
 import { basename, dirname, join, resolve } from 'node:path';
-import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -32,6 +33,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   portRules: [],
   blockWikiRawUrl: false,
   stopGate: false,
+  ownHosts: [],
 });
 
 /** Merge a parsed config over the defaults; unknown keys are ignored, wrong types fall back to the default. */
@@ -39,7 +41,7 @@ export function normalizeConfig(raw) {
   const out = { ...DEFAULT_CONFIG };
   if (!raw || typeof raw !== 'object') return out;
   const arr = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
-  for (const k of ['checkoutRoots', 'protectedBranches', 'pushProtectedAllowedDirs', 'mergeAllowedDirs', 'forbiddenPaths', 'forbiddenPathsExemptDirs']) {
+  for (const k of ['checkoutRoots', 'protectedBranches', 'pushProtectedAllowedDirs', 'mergeAllowedDirs', 'forbiddenPaths', 'forbiddenPathsExemptDirs', 'ownHosts']) {
     if (arr(raw[k])) out[k] = raw[k];
   }
   for (const k of ['project', 'escalateTo', 'testEditAllowEnv']) if (typeof raw[k] === 'string' && raw[k]) out[k] = raw[k];
@@ -67,6 +69,19 @@ export function inProject(p, cfg) {
 const ENV_FILE = String.raw`(?:^|[\s/\\"'=])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?(?=$|[\s"'|;&)])`;
 const ENV_ARG_VERB = String.raw`--env-file\b|\b(?:copy-item|copy|cp|mv|move|move-item|import-clixml)\b|\bReadAll(?:Text|Lines|Bytes)\b|\bReadLines\b|\bOpenRead\b|\bOpenText\b`;
 const READ_VERB = String.raw`\b(?:cat|type|more|less|head|tail|grep|egrep|rg|ripgrep|sed|awk|cut|sort|strings|od|xxd|bat|nl|tac|source|gc|get-content|select-string|sls|findstr|import-csv)\b|(?:^|[;&|(]\s*)\.\s+\S*\.env|\bnode\s+-e\b.*\.env`;
+
+// PowerShell spells the same reads differently: any capitals, -Path:x, comma lists, blocks, and its own copy and rename
+// aliases. ops.env is the one other env file name the permission rules already refuse to the other shell.
+const PS_ENV_FILE = String.raw`(?:(?:^|[\s/\\"'=:,(])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?|(?:^|[\s/\\"'=:,(])ops\.env)(?=$|[\s"'|;&),}])`;
+const PS_READ_VERB = String.raw`\b(?:format-hex|fhx)\b|\bswitch\b[^;&|]*\s-file\b|\s-infile\b|\bStreamReader\b`;
+const PS_ARG_VERB = String.raw`\b(?:cpi|mi|ren|rni|rename-item)\b`;
+
+/** True when a PowerShell command reads, copies or renames an env file in one of its own spellings. Text bodies are not commands. */
+export function powershellEnvRead(command) {
+  const code = statements(command).join(' ; ').replace(/\s+/g, ' ');
+  if (!new RegExp(PS_ENV_FILE, 'i').test(` ${code}`)) return false;
+  return [READ_VERB, PS_READ_VERB, ENV_ARG_VERB, PS_ARG_VERB].some((verbs) => new RegExp(verbs, 'i').test(code));
+}
 
 /** True when the text holds a *.wikipedia.org URL on index.php with action=raw or action=render. */
 export function wikiRawUrl(text) {
@@ -118,7 +133,7 @@ export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
 // An install, prune or recursive delete there empties the packages of EVERY worktree.
 const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const exists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
-const winPath = (p) => String(p).replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:/').replace(/(?<=.)\/+$/, '');
+const shellPath = (p) => String(p).replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:/').replace(/(?<=.)\/+$/, '');
 /** The linked node_modules an install in `dir` would write to: npm uses the nearest folder upwards with a package.json or node_modules. */
 function linkedModules(dir) {
   for (let d = resolve(dir); ; d = dirname(d)) {
@@ -229,7 +244,7 @@ function unwrap(words) {
     else return w;
   }
 }
-const toolOf = (w) => basename(winPath(w[0] ?? '')).toLowerCase().replace(/\.(?:cmd|exe|ps1)$/, '');
+const toolOf = (w) => basename(shellPath(w[0] ?? '')).toLowerCase().replace(/\.(?:cmd|exe|ps1)$/, '');
 const joined = (args) => (args.length === 1 ? args[0] : args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' '));
 
 /** What a shell or eval command runs: { script, ps } for a script in its arguments, { stdin: true } when it reads one, else null. */
@@ -262,7 +277,7 @@ function innerShell(tool, args, ps) {
 
 /** @returns {string | null} the linked node_modules that this command would change, otherwise null */
 export function linkedInstall(command, cwd, shell = 'Bash') {
-  return scan(String(command ?? ''), shell === 'PowerShell', { dir: winPath(cwd || '.') }, 0);
+  return scan(String(command ?? ''), shell === 'PowerShell', { dir: shellPath(cwd || '.') }, 0);
 }
 
 function scan(src, ps, at, depth) {
@@ -294,12 +309,12 @@ function scan(src, ps, at, depth) {
 function runs(tool, args, at) {
   const { dir } = at;
   const plain = args.filter((a) => !/^-|^\/[a-z]$|^\d*[<>]/i.test(a));
-  if (/^(?:cd|chdir|pushd|set-location|push-location|sl)$/.test(tool)) { if (plain[0]) at.dir = resolve(dir, winPath(plain[0])); return null; }
+  if (/^(?:cd|chdir|pushd|set-location|push-location|sl)$/.test(tool)) { if (plain[0]) at.dir = resolve(dir, shellPath(plain[0])); return null; }
   if (/^(?:npm|pnpm|yarn|bun)$/.test(tool)) {
     let where = dir, verb = null;
     for (let i = 0; i < args.length; i += 1) {
       const m = args[i].match(/^(?:--prefix|--dir|--cwd|-C)(?:=(.*))?$/);
-      if (m) where = resolve(dir, winPath(m[1] ?? args[(i += 1)] ?? '.'));
+      if (m) where = resolve(dir, shellPath(m[1] ?? args[(i += 1)] ?? '.'));
       else if (verb === null && !args[i].startsWith('-') && !/^\d*[<>]/.test(args[i])) verb = args[i].toLowerCase();
     }
     if (args.some((a) => /^(?:-g|--global|--dry-run|--package-lock-only|--version|-v|--help|-h)$/.test(a))) return null;
@@ -310,12 +325,12 @@ function runs(tool, args, at) {
   if (tool === 'git') {
     let base = dir, i = 0;
     for (; i < args.length && args[i].startsWith('-'); i += 1) {
-      if (args[i] === '-C') base = resolve(base, winPath(args[(i += 1)] ?? '.'));
+      if (args[i] === '-C') base = resolve(base, shellPath(args[(i += 1)] ?? '.'));
       else if (args[i] === '-c') i += 1;
     }
     if (args[i] !== 'worktree' || args[i + 1] !== 'remove') return null;
     for (const a of args.slice(i + 2)) {
-      const p = resolve(base, winPath(a));
+      const p = resolve(base, shellPath(a));
       if (!a.startsWith('-') && isLink(`${p}/node_modules`)) return `${p}/node_modules`;
     }
     return null;
@@ -324,7 +339,7 @@ function runs(tool, args, at) {
   const recursive = tool === 'rimraf' || (tool === 'rm' && args.some((a) => /^-[a-z]*r|^--recursive$|^-recurse$/i.test(a))) || (/^(?:remove-item|ri|del|erase|rd|rmdir)$/.test(tool) && args.some((a) => /^-r(?:ecurse)?$|^\/s$/i.test(a)));
   if (!recursive) return null;
   for (const a of plain) {
-    const p = resolve(dir, winPath(a));
+    const p = resolve(dir, shellPath(a));
     if (isLink(`${p}/node_modules`)) return `${p}/node_modules`;
     const m = p.replace(/\\/g, '/').match(/^(.*?\/node_modules)(?:\/|$)/);
     if (m && isLink(m[1])) return m[1];
@@ -388,6 +403,208 @@ export function stopCheck(ctx = {}, deps = {}) {
   return `Stop blocked (attempt ${n}/${STOP_BUDGET}): these checks are red. Fix them, or after ${STOP_BUDGET} attempts report the failure to ${cfg.escalateTo}.\n${tail}`;
 }
 
+// Video pages are read through the official interface only: a command that fetches may not name these hosts. The data
+// interface on googleapis.com, and a link written in text, a commit or a test, pass.
+const VIDEO_HOST = /(?<![a-z0-9-])(?:youtube\.com|youtube-nocookie\.com|youtu\.be)(?![a-z0-9-]|\.[a-z0-9])/i;
+const FETCHER = /^(?:curl|wget|aria2c|yt-dlp|youtube-dl|python[\d.]*|py|node|deno|bun|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|agent-browser|firecrawl|playwright|playwright-cli|tsx)$/i;
+const SHELL = /^(?:bash|sh|zsh|pwsh|powershell|cmd)$/i;
+const PREFIX = /^\s*(?:(?:sudo|nohup|time|env|xargs|then|do|else|rtk(?:\s+(?:bypass|proxy))?|npx|bunx|pnpm\s+(?:dlx|exec)|yarn\s+dlx|npm\s+exec|timeout\s+\S+|\$[\w:]+\s*=|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)|-\S+)(?:\s+|(?<==)\s*)|&\s*)*/i;
+
+/** The command's statements: split on unquoted ; | & line ends and brackets. A heredoc or here-string stays only with a statement that runs code. */
+export function statements(command) {
+  const bodies = [];
+  const keep = (opening, body) => { bodies.push({ opening, body }); return ` \u0001${bodies.length - 1}\u0001 `; };
+  const text = String(command ?? '').replace(/\r\n/g, '\n')
+    .replace(/^([^\n]*?)<<-?[ \t]*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?\n)??[ \t]*\3(?=\n|\)|$)/gm, (_, head, q, tag, rest, body) => `${head}${keep(head, body ?? '')}${rest}`)
+    // A here-string piped into an interpreter is that interpreter's program.
+    .replace(/@(['"])\n([\s\S]*?)\n\1@([^\n]*)/g, (_, q, body, rest) => {
+      const runner = /^\s*\|\s*(python[\d.]*|py|node|deno|bun|bash|sh|pwsh|powershell)\b/i.exec(rest)?.[1];
+      return runner ? `${runner} ${keep(runner, body)}${rest}` : `${keep('', body)}${rest}`;
+    });
+  const out = [''];
+  let quote = '';
+  // The quote each open bracket was written in: "$(...)" goes back into its string when it closes.
+  const outer = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else if (quote === '"' && ch === '$' && text[i + 1] === '(') { outer.push(quote); quote = ''; out.push(''); i += 1; continue; }
+    } else if (ch === '(') { outer.push(''); out.push(''); continue; }
+    else if (ch === ')') { quote = outer.pop() ?? ''; out.push(''); continue; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if ((ch === '\\' || ch === '`') && text[i + 1] === '\n') { out[out.length - 1] += ' '; i += 1; continue; }
+    else if (';|&\n(){}'.includes(ch) && !(ch === '&' && !out.at(-1).trim())) { out.push(''); continue; }
+    out[out.length - 1] += ch;
+  }
+  return out.map((s) => s.replace(/\u0001(\d+)\u0001/g, (_, n) => {
+    const { opening, body } = bodies[Number(n)];
+    return /\b(?:python[\d.]*|py|node|deno|bun|bash|sh|pwsh|powershell)\b/i.test(`${opening} ${s}`) ? ` ${body}` : ' ';
+  }));
+}
+
+/** The program a statement runs, without its folder, version or ".exe", and the statement from that program on. */
+function program(statement) {
+  const rest = statement.replace(PREFIX, '');
+  const head = (/^["']?([^\s"']+)/.exec(rest)?.[1] ?? '').split(/[\\/]/).pop().replace(/\.exe$/i, '').replace(/(?<=.)@[\w.-]+$/, '').replace(/^(firecrawl|agent-browser|playwright)-(?:cli|mcp)$/i, '$1');
+  return { head, rest };
+}
+
+/** The program text handed to a shell, without the quotes around it. */
+function shellText({ head, rest }) {
+  const inner = /\s(?:-[a-z]*c|-command|\/{1,2}c)\s+([\s\S]+)$/i.exec(rest)?.[1];
+  return inner ? inner.trim().replace(/^(["'])([\s\S]*)\1$/, '$2') : rest.slice(head.length);
+}
+
+// A fetch from a host that is not ours says who it is: it never carries a browser's user agent. A product name with a
+// version number ("Chrome/120") marks one, so a folder such as "Mozilla Firefox/" does not.
+const BROWSER = String.raw`(?:Mozilla|Chrome|CriOS|Safari|Firefox|AppleWebKit|Edg|EdgA|OPR)\/\d`;
+const AGENT = new RegExp(BROWSER, 'i');
+const PS_AGENT = /PSUserAgent\]\s*::/i;
+const NET_CODE = /\bfetch\s*\(|\brequests\.\w+\s*\(|\burlopen\b|\burllib\.request\b|\bhttpx\b|\baiohttp\b|\baxios\b|\bhttps?\.(?:get|request)\b|\.goto\s*\(|\b(?:curl|wget)(?:\.exe)?["']?(?:\s*,\s*["']|\s+["']?)(?:-|https?:)|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+const INTERPRETER = /^(?:python[\d.]*|py|node|deno|bun|tsx)$/i;
+// Program text may hand curl its agent: written as a command, or as a list of arguments.
+const CURL_IN_CODE = new RegExp(String.raw`\bcurl\b[^\n]*?\s-[a-zA-Z]*A\s*["']${BROWSER}|["']curl(?:\.exe)?["'][^\]\n]*["']-[a-zA-Z]*A["']\s*,\s*["']${BROWSER}`, 'i');
+const NET_OBJECT = /\bNet\.WebClient\b|\bHttpClient\b|\bWebRequest\]\s*::\s*Create|\bWebRequestSession\b/i;
+const AGENT_SET = [
+  String.raw`user[-_]?agent["'\x60\]]*(?:\s*[:=,]\s*|\s+)(?:[\w$.]*\(\s*)?["'\x60][^"'\x60\n]{0,80}?${BROWSER}`,
+  String.raw`\b(?:ua|user_?agent|\w+_ua)\s*=\s*\(?\s*["'\x60]${BROWSER}`,
+].map((source) => new RegExp(source, 'i'));
+const SHELL_AGENT_SET = new RegExp(String.raw`(?:^|\s)-[a-zA-Z]*[AU]\s*["']${BROWSER}`, 'm');
+const RUNNER = /^(?:python[\d.]*|py|node|deno|bun|tsx|bash|sh|zsh|pwsh|powershell)$/i;
+// The script is the first argument that is not a switch. Code given in place (-c, -e, -m, -p, -Command, -) is not a file.
+const SCRIPT_ARG = /^(?:[ \t]+(?!-(?:[cemp]|-eval|-print|Command)?(?:\s|$))(?:-X[ \t]+\S+|--?(?:import|require|ExecutionPolicy|env-file)[ \t]+\S+|-(?!(?:X|-?(?:import|require|ExecutionPolicy|env-file))(?=\s|$))[\w-]+(?:=\S+)?))*[ \t]+(?:"([^"\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))"|'([^'\n]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))'|([^\s"'<>-][^\s"'<>]*\.(?:py|mjs|cjs|js|mts|ts|sh|ps1)))(?=\s|$)/i;
+const SCRIPT_LIMIT = 256 * 1024;
+
+/** Text with the addresses that are not fetched taken out: the page a crawler names inside its agent, Referer and Origin. */
+const fetchedPart = (text) => String(text).replace(/\+https?:\/\/[^\s;)"']+/gi, ' ').replace(/(?:^|\s)(?:-e|--referer)(?:\s+|=)?["']?https?:\/\/[^\s"']*/g, ' ').replace(/\b(?:referer|referrer|origin)["']?\s*[:=]\s*["']?https?:\/\/[^\s"']+/gi, ' ');
+
+/** The hosts of the http addresses written in a text. A host held in a variable comes out as it is written. */
+function hostsIn(text) {
+  return [...fetchedPart(text).matchAll(/https?:\/\/(?:[^\s"'\x60/@]*@)?(\[[^\]]*\]|[^\s"'\x60<>()/?#:;|\\,]+)/gi)].map((m) => m[1].toLowerCase().replace(/\.$/, ''));
+}
+
+function ownHost(host, own) {
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  return own.some((name) => { const n = name.toLowerCase(); return host === n || host.endsWith(`.${n}`); });
+}
+
+/** True unless the addresses in sight are all ours. The nearest text that has any address decides. */
+function foreign(own, ...texts) {
+  // Where a text has no http address, an own host written bare ("localhost:3000/x") passes.
+  const names = ['localhost', '127.0.0.1', ...own].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const bare = new RegExp(String.raw`(?:^|[\s"'=])(?:[\w-]+\.)*(?:${names})(?=$|[:/\s"'])`, 'i');
+  for (const text of texts) {
+    const hosts = hostsIn(text);
+    if (hosts.length) return hosts.some((host) => !ownHost(host, own));
+    if (bare.test(text)) return false;
+  }
+  // Nothing says where it goes.
+  return true;
+}
+
+/** True when a script's text sets a browser's agent: written in place, or held in a name that is then given as the agent. */
+function setsAgent(text, file) {
+  if (AGENT_SET.some((re) => re.test(text))) return true;
+  if (/\.(?:sh|ps1)$/i.test(file) && SHELL_AGENT_SET.test(text)) return true;
+  const names = [...text.matchAll(new RegExp(String.raw`\b([A-Za-z_]\w*)\s*=\s*\(?\s*["'\x60]${BROWSER}`, 'gi'))].map((m) => m[1]);
+  return names.some((name) => new RegExp(String.raw`user[-_]?agent["'\x60\]]*\s*[:=,]\s*\$?\{?${name}\b`, 'i').test(text));
+}
+
+/** True when the script file a statement runs sets a browser's agent and fetches from a host that is not ours. */
+function scriptSetsBrowserAgent({ head, rest }, command, own, read, cwd, depth) {
+  const runner = RUNNER.test(head);
+  if (!runner && !/\.(?:ps1|sh|py)$/i.test(head)) return false;
+  // A test run, or a check of the syntax only, is not the script's own run.
+  if (/\s--test\b/.test(rest) || (/^node$/i.test(head) && /\s(?:--check|-c)\s/.test(rest)) || (SHELL.test(head) && /\s-n\s/.test(rest))) return false;
+  // A script run by its own path stands where the program does.
+  const after = runner ? rest.slice(rest.search(/\s|$/)) : ` ${rest}`;
+  const match = SCRIPT_ARG.exec(after);
+  const file = match?.[1] ?? match?.[2] ?? match?.[3];
+  // Tests hold agent strings as data.
+  if (!file || /\.test\.|(?:^|[\\/])tests?[\\/]/i.test(file) || new RegExp(ENV_FILE).test(` ${file}`)) return false;
+  const moved = [...command.matchAll(/(?:^|[;&|\n]\s*)(?:cd|Set-Location|pushd)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/gi)].at(-1);
+  const base = moved ? resolve(cwd, winPath(moved[1] ?? moved[2] ?? moved[3])) : cwd;
+  const text = read(resolve(base, winPath(file)));
+  if (!text || !NET_CODE.test(text)) return false;
+  // A shell script is read as the commands it holds, one by one: it often sends the agent to one host only.
+  if (/\.(?:sh|ps1)$/i.test(file)) return depth < 3 && fetchesAsBrowser(text, { ownHosts: own, cwd: base, read, script: true }, depth + 1);
+  return setsAgent(text, file) && foreign(own, `${text}\n${command}`);
+}
+
+/** Git Bash writes a drive as /c/...; Node needs c:/... there. */
+const winPath = (p) => (process.platform === 'win32' ? p.replace(/^\/([a-z])(?=\/)/i, '$1:') : p);
+
+function readScript(path) {
+  try { return statSync(path).size <= SCRIPT_LIMIT ? readFileSync(path, 'utf8') : ''; } catch { return ''; }
+}
+
+/** True when the command itself writes a script that sets a browser's agent, and runs it. The file is not there yet. */
+function writesAndRunsBrowserScript(command, own) {
+  const heredoc = /^([^\n]*?)<<-?[ \t]*['"]?(\w+)['"]?([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*$/gm;
+  const written = [...command.matchAll(heredoc)].map((m) => ({ file: />\s*["']?([^\s"'<>]+\.(?:py|mjs|cjs|js|mts|ts|sh|ps1))\b/i.exec(`${m[1]} ${m[3]}`)?.[1], text: m[4], all: m[0] }));
+  return written.some(({ file, text, all }) => {
+    if (!file || /\.test\.|(?:^|[\\/])tests?[\\/]/i.test(file)) return false;
+    const after = command.slice(command.indexOf(all) + all.length);
+    const name = file.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(String.raw`(?:^|[\\/\s"'])${name}(?=$|[\s"');|&])`).test(after)) return false;
+    if (!statements(after).some((s) => { const { head } = program(s); return RUNNER.test(head) || /\.(?:ps1|sh|py)$/i.test(head); })) return false;
+    return setsAgent(text, file) && NET_CODE.test(text) && foreign(own, `${text}\n${command}`);
+  });
+}
+
+/** True when a command fetches from a host that is not ours with a browser's user agent. */
+export function fetchesAsBrowser(command, { ownHosts = [], cwd = '.', read = readScript, script = false } = {}, depth = 0) {
+  const whole = String(command ?? '');
+  const addresses = new Map([...whole.matchAll(/(?:^|[\s;&|({])\$?([A-Za-z_]\w*)\s*=\s*["']?(?:\$\{\w+:-)?(https?:\/\/[^\s"';}]+)/g)].map((m) => [m[1], m[2]]));
+  const named = (statement) => [...statement.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((m) => addresses.get(m[1]) ?? '').join(' ');
+  // In a script file an address that cannot be seen is left to the trace check; on a command line it is refused.
+  const away = (statement) => {
+    const seen = `${statement} ${named(statement)}`;
+    return script ? hostsIn(seen).some((host) => !ownHost(host, ownHosts)) : foreign(ownHosts, seen, whole);
+  };
+  // Names that hold a browser's agent ($UA, a PowerShell header table), and names that hold an address.
+  const held = [...whole.matchAll(new RegExp(String.raw`(?:^|[\s;&|({])\$?(?:(?:env|script|global):)?([A-Za-z_]\w*)\s*\+?=\s*(?:@\{[^}]*?|@?\(\s*|["'][^"'\n]*?)?${BROWSER}`, 'gi'))].map((m) => m[1]);
+  held.push(...[...whole.matchAll(new RegExp(String.raw`\bfor\s+(\w+)\s+in\s[^;\n]*?${BROWSER}`, 'gi'))].map((m) => m[1]));
+  if (writesAndRunsBrowserScript(whole, ownHosts)) return true;
+  const uses = (statement) => held.some((name) => new RegExp(String.raw`(?:\$\{?(?:env:)?|@)${name}\b`, 'i').test(statement));
+  // .NET objects are called through methods, so no statement starts with a fetching program.
+  if (NET_OBJECT.test(whole) && AGENT_SET.some((re) => re.test(whole)) && foreign(ownHosts, whole)) return true;
+  return statements(whole).some((statement) => {
+    const parts = program(statement);
+    const { head } = parts;
+    if (SHELL.test(head) && depth < 3 && !/\s-n\s/.test(parts.rest) && fetchesAsBrowser(shellText(parts), { ownHosts, cwd, read, script }, depth + 1)) return true;
+    if (scriptSetsBrowserAgent(parts, whole, ownHosts, read, cwd, depth)) return true;
+    if (!FETCHER.test(head)) return false;
+    // An address may itself hold a product name ("/Chrome/120/..."): look for the agent outside the addresses.
+    const beside = statement.replace(/https?:\/\/[^\s"']+/gi, ' ');
+    // An inline header table ("-Headers @{ ... }") is cut off at its brace, so it is read from the whole command.
+    // Program text often only handles the string: there it has to be set as the agent, by code that reaches the network.
+    const gives = INTERPRETER.test(head)
+      ? NET_CODE.test(statement) && (setsAgent(statement, '') || uses(statement) || CURL_IN_CODE.test(statement))
+      : AGENT.test(beside) || uses(statement) || (PS_AGENT.test(whole) && /\s-UserAgent\b/i.test(statement))
+        || (/\s-Headers\s+@\s*$/i.test(statement) && AGENT_SET.some((re) => re.test(whole)));
+    return gives && away(statement);
+  });
+}
+
+/** True when a fetching command names a video host. */
+export function fetchesVideoHost(command, depth = 0) {
+  const whole = String(command ?? '');
+  if (!VIDEO_HOST.test(whole)) return false;
+  if (/\.(?:Download(?:String|File|Data)|OpenRead|Get(?:String|Stream|ByteArray)?Async)\w*\s*\(\s*['"][^'"]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/i.test(whole)) return true;
+  const held = [...whole.matchAll(/(?:^|[\s;&|({])\$?([A-Za-z_]\w*)\s*=\s*["']?[^\s"';|]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/gi)].map((m) => m[1]);
+  const uses = (statement) => held.some((name) => new RegExp(String.raw`\$(?:env:)?\{?${name}\b`).test(statement));
+  return statements(whole).some((statement) => {
+    const parts = program(statement);
+    const { head } = parts;
+    if (SHELL.test(head) && depth < 3) return fetchesVideoHost(shellText(parts), depth + 1);
+    if (!FETCHER.test(head)) return false;
+    // "... | xargs curl": the address stands in an earlier statement.
+    return VIDEO_HOST.test(statement) || uses(statement) || /\bxargs\b/.test(statement);
+  });
+}
+
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
 export function check(toolName, toolInput = {}, ctx = {}) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
@@ -410,6 +627,11 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
 
+  if (fetchesVideoHost(cmd)) return 'Q2850: official interface only.';
+  // The hook allows the call when check() throws, so a fault in this rule must not skip the ones below.
+  let asBrowser = false;
+  try { asBrowser = fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript }); } catch { asBrowser = false; }
+  if (asBrowser) return "Q3170: a fetch from a host that is not ours may not carry a browser's user agent; use data-research-bot/1.0, and if the host refuses that, note it in HOST-NOTES and take another source.";
   if (cfg.blockWikiRawUrl && wikiRawUrl(cmd)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 
   const git = (re) => new RegExp(String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+` + re).test(c);
@@ -438,6 +660,8 @@ export function check(toolName, toolInput = {}, ctx = {}) {
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';
+
+  if ((t === 'PowerShell' || /\b(?:pwsh|powershell)\b/i.test(c)) && powershellEnvRead(cmd)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
 
   if (inside) {
     for (const rule of cfg.portRules) {
