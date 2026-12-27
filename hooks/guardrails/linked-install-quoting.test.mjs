@@ -1,4 +1,4 @@
-// LINKED-INSTALL-01, second round: mentions in quoted text and here-document bodies are not commands; commands inside a
+// Linked installs, quoting: mentions in quoted text and here-document bodies are not commands; commands inside a
 // wrapper shell, a substitution or `git worktree remove` are. Run: node --test linked-install-quoting.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

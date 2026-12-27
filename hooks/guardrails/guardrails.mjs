@@ -129,7 +129,7 @@ export function testEditBlock(toolName, toolInput = {}, ctx = {}) {
   return `editing an existing test file is not allowed unless the ticket lists it as changeable. Add a NEW test file, or ask ${cfg.escalateTo} to list this file in the ticket (${cfg.testEditAllowEnv}).`;
 }
 
-// LINKED-INSTALL-01 (incident 2026-12-24): a worktree's node_modules is a link to the shared packages of the main checkout.
+// Linked installs: a worktree's node_modules is a link to the shared packages of the main checkout.
 // An install, prune or recursive delete there empties the packages of EVERY worktree.
 const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const exists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
@@ -656,7 +656,7 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (git(String.raw`switch\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
 
   const linked = linkedInstall(cmd, ctx.cwd ?? ctx.projectDir, t);
-  if (linked) return `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree (LINKED-INSTALL-01). Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
+  if (linked) return `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree. Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';

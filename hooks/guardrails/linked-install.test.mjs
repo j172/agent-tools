@@ -1,4 +1,4 @@
-// LINKED-INSTALL-01: package installs and recursive deletes must not run through a linked node_modules.
+// Linked installs: package installs and recursive deletes must not run through a linked node_modules.
 // Run: node --test linked-install.test.mjs   (makes its own folders and junctions in the temp folder)
 import test from 'node:test';
 import assert from 'node:assert/strict';
