@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="668" viewBox="0 0 420 668" font-family="system-ui, sans-serif" role="img" aria-label="Status board panel drawn from invented data">
+<rect width="420" height="668" fill="#0d1117"/>
+<text x="16" y="30" font-size="18" fill="#e6edf3" font-weight="700" text-anchor="start">Status board</text>
+<text x="16" y="48" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">Updated 2030-01-15 09:30</text>
+<text x="16" y="76" font-size="14" fill="#e6edf3" font-weight="700" text-anchor="start">Sites</text>
+<rect x="16" y="86" width="124" height="96" rx="8" fill="#58a6ff" fill-opacity=".08" stroke="#58a6ff"/>
+<text x="26" y="106" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">shop</text>
+<text x="26" y="136" font-size="24" fill="#e6edf3" font-weight="700" text-anchor="start">2</text>
+<text x="48" y="136" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">/ 4 deploys</text>
+<rect x="26" y="148" width="104" height="6" rx="3" fill="#30363d"/><rect x="26" y="148" width="52" height="6" rx="3" fill="#58a6ff"/>
+<text x="26" y="172" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">Open PRs 7</text>
+<rect x="148" y="86" width="124" height="96" rx="8" fill="#f85149" fill-opacity=".08" stroke="#f85149"/>
+<text x="158" y="106" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">docs</text>
+<text x="158" y="136" font-size="24" fill="#e6edf3" font-weight="700" text-anchor="start">4</text>
+<text x="180" y="136" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">/ 4 deploys</text>
+<rect x="158" y="148" width="104" height="6" rx="3" fill="#30363d"/><rect x="158" y="148" width="104" height="6" rx="3" fill="#f85149"/>
+<text x="158" y="172" font-size="11" fill="#f85149" font-weight="400" text-anchor="start">limit reached</text>
+<rect x="280" y="86" width="124" height="96" rx="8" fill="#58a6ff" fill-opacity=".08" stroke="#58a6ff"/>
+<text x="290" y="106" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">api</text>
+<text x="290" y="136" font-size="24" fill="#e6edf3" font-weight="700" text-anchor="start">1</text>
+<text x="312" y="136" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">/ 4 deploys</text>
+<rect x="290" y="148" width="104" height="6" rx="3" fill="#30363d"/><rect x="290" y="148" width="26" height="6" rx="3" fill="#58a6ff"/>
+<text x="290" y="172" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">Open PRs 0</text>
+<text x="16" y="208" font-size="14" fill="#e6edf3" font-weight="700" text-anchor="start">Usage</text>
+<rect x="16" y="218" width="388" height="44" rx="8" fill="#3fb950" fill-opacity=".08" stroke="#3fb950"/>
+<text x="26" y="236" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">Assistant weekly</text>
+<text x="394" y="236" font-size="11" fill="#3fb950" font-weight="400" text-anchor="end">42% used</text>
+<rect x="26" y="246" width="368" height="6" rx="3" fill="#30363d"/><rect x="26" y="246" width="154.56" height="6" rx="3" fill="#3fb950"/>
+<rect x="16" y="270" width="388" height="44" rx="8" fill="#d29922" fill-opacity=".08" stroke="#d29922"/>
+<text x="26" y="288" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">Model pool: A week</text>
+<text x="394" y="288" font-size="11" fill="#d29922" font-weight="400" text-anchor="end">76% used</text>
+<rect x="26" y="298" width="368" height="6" rx="3" fill="#30363d"/><rect x="26" y="298" width="279.68" height="6" rx="3" fill="#d29922"/>
+<rect x="16" y="330" width="388" height="50" rx="8" fill="#d29922" fill-opacity=".08" stroke="#d29922"/>
+<text x="26" y="350" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">Inbox</text>
+<text x="394" y="350" font-size="11" fill="#d29922" font-weight="400" text-anchor="end">● watching</text>
+<text x="26" y="369" font-size="11" fill="#e6edf3" font-weight="400" text-anchor="start">Last new 01-15 08:10 weekly report · Unhandled 1</text>
+<rect x="16" y="390" width="388" height="50" rx="8" fill="#3fb950" fill-opacity=".08" stroke="#3fb950"/>
+<text x="26" y="410" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">Nightly batch</text>
+<text x="394" y="410" font-size="11" fill="#3fb950" font-weight="400" text-anchor="end">● on time</text>
+<text x="26" y="429" font-size="11" fill="#e6edf3" font-weight="400" text-anchor="start">Last run 2030-01-15 03:00: 120 items</text>
+<text x="16" y="468" font-size="14" fill="#e6edf3" font-weight="700" text-anchor="start">Lanes</text>
+<rect x="16" y="478" width="388" height="34" rx="8" fill="#d29922" fill-opacity=".08" stroke="#d29922"/>
+<text x="26" y="499" font-size="12" fill="#d29922" font-weight="400" text-anchor="start">Work waiting, not running: dev-2</text>
+<rect x="16" y="522" width="192" height="58" rx="8" fill="#6e7681" fill-opacity=".08" stroke="#6e7681"/>
+<text x="26" y="544" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">lead</text>
+<text x="198" y="544" font-size="11" fill="#6e7681" font-weight="400" text-anchor="end">○ idle</text>
+<text x="26" y="566" font-size="11" fill="#58a6ff" font-weight="400" text-anchor="start">To do 1</text>
+<text x="96" y="566" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">Failed 0</text>
+<rect x="212" y="522" width="192" height="58" rx="8" fill="#3fb950" fill-opacity=".08" stroke="#3fb950"/>
+<text x="222" y="544" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">dev-1</text>
+<text x="394" y="544" font-size="11" fill="#3fb950" font-weight="400" text-anchor="end">● working</text>
+<text x="222" y="566" font-size="11" fill="#58a6ff" font-weight="400" text-anchor="start">To do 4</text>
+<text x="292" y="566" font-size="11" fill="#d29922" font-weight="400" text-anchor="start">Failed 1</text>
+<rect x="16" y="588" width="192" height="58" rx="8" fill="#f85149" fill-opacity=".08" stroke="#f85149"/>
+<text x="26" y="610" font-size="12" fill="#e6edf3" font-weight="600" text-anchor="start">dev-2</text>
+<text x="198" y="610" font-size="11" fill="#f85149" font-weight="400" text-anchor="end">○ stopped</text>
+<text x="26" y="632" font-size="11" fill="#58a6ff" font-weight="400" text-anchor="start">To do 3</text>
+<text x="96" y="632" font-size="11" fill="#8b949e" font-weight="400" text-anchor="start">Failed 0</text>
+</svg>
