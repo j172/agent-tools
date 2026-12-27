@@ -627,11 +627,11 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
 
-  if (fetchesVideoHost(cmd)) return 'Q2850: official interface only.';
+  if (fetchesVideoHost(cmd)) return 'this video site may be read only through its official interface; use the official API.';
   // The hook allows the call when check() throws, so a fault in this rule must not skip the ones below.
   let asBrowser = false;
   try { asBrowser = fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript }); } catch { asBrowser = false; }
-  if (asBrowser) return "Q3170: a fetch from a host that is not ours may not carry a browser's user agent; use data-research-bot/1.0, and if the host refuses that, note it in HOST-NOTES and take another source.";
+  if (asBrowser) return "a request to a site that is not ours may not pretend to be a browser; use the user agent data-research-bot/1.0, and if the site refuses that, record the refusal and use another source.";
   if (cfg.blockWikiRawUrl && wikiRawUrl(cmd)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 
   const git = (re) => new RegExp(String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+` + re).test(c);

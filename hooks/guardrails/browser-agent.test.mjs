@@ -6,7 +6,7 @@ import { check, DEFAULT_CONFIG, normalizeConfig } from './guardrails.mjs';
 const config = { ...DEFAULT_CONFIG, ownHosts: ['shop.example.net'] };
 const run = (command, tool = 'Bash', extra = {}) => check(tool, { command }, { cwd: '/w', config, ...extra });
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36';
-const refused = /Q3170: .*data-research-bot\/1\.0.*HOST-NOTES/;
+const refused = /may not pretend to be a browser.*data-research-bot\/1\.0.*use another source/;
 
 test('a browser agent to a host that is not ours is refused', () => {
   for (const c of [
