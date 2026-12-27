@@ -68,6 +68,19 @@ const ENV_FILE = String.raw`(?:^|[\s/\\"'=])\.env(?:\.(?!example\b|sample\b|temp
 const ENV_ARG_VERB = String.raw`--env-file\b|\b(?:copy-item|copy|cp|mv|move|move-item|import-clixml)\b|\bReadAll(?:Text|Lines|Bytes)\b|\bReadLines\b|\bOpenRead\b|\bOpenText\b`;
 const READ_VERB = String.raw`\b(?:cat|type|more|less|head|tail|grep|egrep|rg|ripgrep|sed|awk|cut|sort|strings|od|xxd|bat|nl|tac|source|gc|get-content|select-string|sls|findstr|import-csv)\b|(?:^|[;&|(]\s*)\.\s+\S*\.env|\bnode\s+-e\b.*\.env`;
 
+// PowerShell spells the same reads differently: any capitals, -Path:x, comma lists, blocks, and its own copy and rename
+// aliases. ops.env is the one other env file name the permission rules already refuse to the other shell.
+const PS_ENV_FILE = String.raw`(?:(?:^|[\s/\\"'=:,(])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?|(?:^|[\s/\\"'=:,(])ops\.env)(?=$|[\s"'|;&),}])`;
+const PS_READ_VERB = String.raw`\b(?:format-hex|fhx)\b|\bswitch\b[^;&|]*\s-file\b|\s-infile\b|\bStreamReader\b`;
+const PS_ARG_VERB = String.raw`\b(?:cpi|mi|ren|rni|rename-item)\b`;
+
+/** True when a PowerShell command reads, copies or renames an env file in one of its own spellings. Text bodies are not commands. */
+export function powershellEnvRead(command) {
+  const code = statements(command).join(' ; ').replace(/\s+/g, ' ');
+  if (!new RegExp(PS_ENV_FILE, 'i').test(` ${code}`)) return false;
+  return [READ_VERB, PS_READ_VERB, ENV_ARG_VERB, PS_ARG_VERB].some((verbs) => new RegExp(verbs, 'i').test(code));
+}
+
 /** True when the text holds a *.wikipedia.org URL on index.php with action=raw or action=render. */
 export function wikiRawUrl(text) {
   const s = String(text ?? '').replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
@@ -211,6 +224,8 @@ export function fetchesVideoHost(command, depth = 0) {
   const whole = String(command ?? '');
   if (!VIDEO_HOST.test(whole)) return false;
   if (/\.(?:Download(?:String|File|Data)|OpenRead|Get(?:String|Stream|ByteArray)?Async)\w*\s*\(\s*['"][^'"]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/i.test(whole)) return true;
+  const held = [...whole.matchAll(/(?:^|[\s;&|({])\$?([A-Za-z_]\w*)\s*=\s*["']?[^\s"';|]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/gi)].map((m) => m[1]);
+  const uses = (statement) => held.some((name) => new RegExp(String.raw`\$(?:env:)?\{?${name}\b`).test(statement));
   return statements(whole).some((statement) => {
     const rest = statement.replace(PREFIX, '');
     const head = (/^["']?([^\s"']+)/.exec(rest)?.[1] ?? '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
@@ -220,7 +235,7 @@ export function fetchesVideoHost(command, depth = 0) {
     }
     if (!FETCHER.test(head)) return false;
     // "... | xargs curl": the address stands in an earlier statement.
-    return VIDEO_HOST.test(statement) || /\bxargs\b/.test(statement);
+    return VIDEO_HOST.test(statement) || uses(statement) || /\bxargs\b/.test(statement);
   });
 }
 
@@ -267,6 +282,8 @@ export function check(toolName, toolInput = {}, ctx = {}) {
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';
+
+  if ((t === 'PowerShell' || /\b(?:pwsh|powershell)\b/i.test(c)) && powershellEnvRead(cmd)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
 
   if (inside) {
     for (const rule of cfg.portRules) {

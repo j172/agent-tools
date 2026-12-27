@@ -20,6 +20,7 @@ test('a fetching command that names a video host is refused', () => {
     'echo https://youtu.be/abc | xargs curl',
     'echo "$(curl -s https://youtube.com)"',
     'yt-dlp https://youtu.be/abc',
+    'U=https://youtu.be/abc; curl -s "$U"',
   ]) assert.match(blocked(c) ?? '', /Q2850: official interface only/, c);
   for (const c of [
     'Invoke-WebRequest -Uri https://www.youtube.com/watch?v=abc',
