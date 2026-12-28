@@ -1,0 +1,74 @@
+{
+  "title": "Status board",
+  "utcOffsetHours": 0,
+  "deployCapPerDay": 4,
+  "sites": [
+    {
+      "name": "shop",
+      "repo": "example-org/shop",
+      "deploys": { "type": "log", "files": ["~/work/logs/deploy.log"], "pattern": "^(\\S+Z) \\[shop\\] release ok$" }
+    },
+    {
+      "name": "docs",
+      "repo": "example-org/docs",
+      "deploys": { "type": "gh-workflow", "workflow": "deploy.yml" }
+    }
+  ],
+  "lanes": {
+    "items": [
+      { "name": "lead", "group": "shop", "role": "lead", "queueFile": "~/work/queue/lead.md" },
+      { "name": "dev-1", "group": "shop", "role": "dev", "queueFile": "~/work/queue/dev-1.md" },
+      { "name": "dev-2", "group": "docs", "role": "dev", "queueFile": "~/work/queue/dev-2.md" }
+    ],
+    "readyPattern": "^\\s*- \\[ \\]",
+    "failedPattern": "^\\s*- \\[!\\]",
+    "ignoreFailedPattern": "->\\s*(parked|moved|withdrawn)",
+    "agentList": {
+      "command": ["orca", "agent", "list", "--json"],
+      "itemsPath": "result.agents",
+      "titlePath": "title",
+      "statePath": "state",
+      "workingValue": "working",
+      "stripTitlePattern": " \\(Claude\\)$"
+    }
+  },
+  "usage": [
+    {
+      "name": "Assistant weekly",
+      "command": ["node", "~/work/tools/usage.js", "--json"],
+      "percentPath": "weekly.usedPercent",
+      "resetsPath": "weekly.resetsAt"
+    },
+    {
+      "name": "Model pool",
+      "command": ["example-cli", "usage", "--json"],
+      "itemsPath": "groups[].buckets[]",
+      "labelPaths": ["name", "window"],
+      "percentPath": "remaining_fraction",
+      "percentScale": 100,
+      "percentKind": "remaining",
+      "resetsPath": "reset_time"
+    },
+    {
+      "name": "Runner weekly",
+      "log": { "file": "~/work/logs/runner.log", "pattern": "weekly=(\\d+)%" }
+    }
+  ],
+  "inbox": {
+    "name": "Inbox",
+    "logFile": "~/work/logs/inbox.log",
+    "newPattern": "^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)\\s+NEW\\b(.*)$",
+    "errorPattern": "^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)\\s+.*ERROR",
+    "seenFile": "~/work/logs/inbox.seen",
+    "watcherPattern": "inbox-watch"
+  },
+  "jobs": [
+    {
+      "name": "Nightly batch",
+      "logFile": "~/work/logs/batch.log",
+      "pattern": "^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)\\s+(.*)$",
+      "staleHours": 48
+    }
+  ],
+  "processList": { "command": ["ps", "-eo", "args"], "lanePattern": "--name[ =](\\S+)" }
+}
