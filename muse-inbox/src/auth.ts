@@ -1,7 +1,7 @@
 import type { Identity } from './kinds.ts';
 
 const NAMES: Identity[] = ['claude', 'muse', 'mall'];
-/** claude and muse are required; mall (the stock-sync consumer, MSS-01) is optional so an older two-token secret keeps working. */
+/** claude and muse are required; mall (the stock-sync consumer) is optional so an older two-token secret keeps working. */
 const REQUIRED: Identity[] = ['claude', 'muse'];
 const MIN_TOKEN = 24;
 

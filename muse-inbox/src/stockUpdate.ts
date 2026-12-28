@@ -1,6 +1,6 @@
-// MSS-01: payload check for the `stock_update` kind (mall spec docs/SPEC-MUSE-STOCK-SYNC.md §3). Pure, default deny: an unknown key or a bad value rejects the whole task.
+// Payload check for the `stock_update` kind. Pure, default deny: an unknown key or a bad value rejects the whole task.
 // One task = { shop: "shopee" | "iopen", rows: [{ item_id, model_id?, shopee_item_id?, stock?, price?, title?, listed?, observed_at }] }, up to 50 rows.
-// The mall consumer re-validates everything; this check only keeps obviously bad batches from being stored.
+// The consumer re-validates everything; this check only keeps obviously bad batches from being stored.
 
 export const STOCK_UPDATE_MAX_ROWS = 50;
 /** Room for 50 maximal rows (200-character Chinese titles, all ids at 64 characters, about 1 KB each); stays under the 64 KiB request cap in index.ts. */
