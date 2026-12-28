@@ -1,15 +1,18 @@
 // PAGE-WATCH: hourly look at official news pages that nothing else reads. A new entry that names a release goes to the incident
 // inbox and, once, to the owner with the official link. Nothing is published. The logic takes fetch, database and sender as
 // arguments, so it can run on another host.
+import type { Site } from './auth.ts';
 import { postIncident } from './core.ts';
 import type { Db } from './db.ts';
 
 export interface Page {
   url: string;
   name: string;
+  /** The site that owns the page: its incidents are written for that site. */
+  site: Site;
 }
 /** The list of pages: one line each. A page to be added must have the same list markup. */
-export const PAGES: readonly Page[] = [{ url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息' }];
+export const PAGES: readonly Page[] = [{ url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息', site: 'mall' }];
 
 export const UA = 'data-research-bot/1.0';
 const TIMEOUT_MS = 20_000;
@@ -97,12 +100,12 @@ const cut = (s: string, n: number): string => {
   return `${chars.join('')}…`;
 };
 
-async function report(d: Deps, id: string, severity: 'urgent' | 'normal', summary: string, fallback: string): Promise<boolean> {
+async function report(d: Deps, page: Page, id: string, severity: 'urgent' | 'normal', summary: string, fallback: string): Promise<boolean> {
   const at = d.now.toISOString();
-  const body = { site: 'mall', kind: 'stale', severity, id, consecutive: 1, firstFailedAt: at, lastSeen: at };
-  let r = await postIncident(d.db, 'mall', { ...body, summary: cut(summary, 200) }, d.now);
+  const body = { site: page.site, kind: 'stale', severity, id, consecutive: 1, firstFailedAt: at, lastSeen: at };
+  let r = await postIncident(d.db, page.site, { ...body, summary: cut(summary, 200) }, d.now);
   // a title or address the inbox refuses (looks like a credential, too long): say it without them
-  if (!r.ok) r = await postIncident(d.db, 'mall', { ...body, summary: fallback }, d.now);
+  if (!r.ok) r = await postIncident(d.db, page.site, { ...body, summary: fallback }, d.now);
   if (!r.ok) d.log?.(`[page-watch] incident not written: ${r.error}`);
   return r.ok;
 }
@@ -118,7 +121,7 @@ const save = (db: Db, url: string, state: State, now: Date) =>
 async function alertOnce(d: Deps, page: Page, state: State, kind: string, what: string): Promise<void> {
   if (state.alerted?.includes(kind)) return;
   const id = `pagewatch:${kind}:${hash(page.url)}`;
-  if (await report(d, id, 'normal', `PAGE-WATCH ${what}: ${page.url}`, `PAGE-WATCH ${what} (page ${hash(page.url)})`)) state.alerted = [...(state.alerted ?? []), kind];
+  if (await report(d, page, id, 'normal',`PAGE-WATCH ${what}: ${page.url}`, `PAGE-WATCH ${what} (page ${hash(page.url)})`)) state.alerted = [...(state.alerted ?? []), kind];
 }
 
 const refused = (d: Deps, page: Page, state: State) => alertOnce(d, page, state, 'refused', `the site refused us (${state.stopped}), the page is no longer asked`);
@@ -126,7 +129,7 @@ const refused = (d: Deps, page: Page, state: State) => alertOnce(d, page, state,
 async function writeEntries(d: Deps, page: Page, state: State): Promise<void> {
   const left: Entry[] = [];
   for (const e of state.unwritten ?? []) {
-    const written = await report(d, `pagewatch:new:${hash(page.url)}:${hash(keyOf(e))}`, 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
+    const written = await report(d, page, `pagewatch:new:${hash(page.url)}:${hash(keyOf(e))}`, 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
     if (!written) left.push(e);
   }
   state.unwritten = left;
@@ -205,7 +208,7 @@ export async function runPageWatch(d: Deps, pages: readonly Page[] = PAGES): Pro
     } catch {
       d.log?.(`[page-watch] failed for ${hash(page.url)}`);
       // never silence: a missing table or unreadable state becomes one incident (the same id every hour)
-      await report(d, `pagewatch:state:${hash(page.url)}`, 'normal', `PAGE-WATCH cannot run (table or state): ${page.url}`, `PAGE-WATCH cannot run (page ${hash(page.url)})`).catch(() => false);
+      await report(d, page, `pagewatch:state:${hash(page.url)}`, 'normal', `PAGE-WATCH cannot run (table or state): ${page.url}`, `PAGE-WATCH cannot run (page ${hash(page.url)})`).catch(() => false);
     }
   }
 }

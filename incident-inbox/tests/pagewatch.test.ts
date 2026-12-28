@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { memDb } from './helpers.ts';
 import { FAILS_BEFORE_ALERT, matches, parseEntries, runPageWatch, telegramTell, type Deps, type Page } from '../src/pagewatch.ts';
 
-const PAGE: Page = { url: 'https://example.test/news/', name: '測試頁' };
+const PAGE: Page = { url: 'https://example.test/news/', name: '測試頁', site: 'mall' };
 const item = (date: string, title: string, id = 1) => `<li class="p-news__list-item">
   <a href="./?article_id=${id}" class="p-news__list-item-inner"><div class="p-news__list-date"><span class="p-in_year">2026</span><span class="p-in_date">${date}</span></div>
   <div class="p-news__list-detail"><div class="p-in_text">

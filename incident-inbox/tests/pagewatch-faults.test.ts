@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { memDb } from './helpers.ts';
-import { matches, parseEntries, runPageWatch, type Page } from '../src/pagewatch.ts';
+import { PAGES, matches, parseEntries, runPageWatch, type Page } from '../src/pagewatch.ts';
 import { scheduled } from '../src/index.ts';
 
-const PAGE: Page = { url: 'https://example.test/news/', name: '測試頁' };
+const PAGE: Page = { url: 'https://example.test/news/', name: '測試頁', site: 'mall' };
 const item = (title: string, href = './?article_id=1') => `<li class="p-news__list-item"><a href="${href}"><span class="p-in_year">2026</span><span class="p-in_date">12.29</span><div class="p-in_text">${title}</div></a></li>`;
 const page = (body: string) => (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
 
@@ -51,6 +51,17 @@ test('without its table the watch says so in the inbox', async () => {
   const rows = await d.all<{ ext_id: string }>('SELECT ext_id FROM incidents');
   assert.equal(rows.length, 1);
   assert.match(rows[0]!.ext_id, /^pagewatch:state:/);
+});
+
+test('every listed page names its site, and the incident carries it', async () => {
+  for (const p of PAGES) assert.ok(p.site === 'mall' || p.site === 'health', p.url);
+  for (const site of ['mall', 'health'] as const) {
+    const d = memDb();
+    await d.run(readFileSync(new URL('../migrations/0002_page_watch.sql', import.meta.url), 'utf8'));
+    await runPageWatch({ db: d, fetch: page(item('第二章')), now: new Date(), tell: null }, [{ ...PAGE, site }]);
+    const rows = await d.all<{ site: string }>('SELECT site FROM incidents');
+    assert.deepEqual(rows.map((r) => r.site), [site]);
+  }
 });
 
 /** A D1 look-alike that records the SQL the Worker runs. */
