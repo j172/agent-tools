@@ -25,9 +25,10 @@ export interface Entry {
   link: string;
 }
 
-/** A second chapter, or an announced release date. */
-const MATCH = /第二章|公開日|公開決定|上映決定|\d{1,2}月\d{1,2}日[^。！]{0,14}(公開|上映)/;
-export const matches = (title: string): boolean => MATCH.test(title);
+/** A second chapter, however its number is written; or an announced release date that is not about the first chapter (screenings of it are many). */
+const SECOND = /第\s*[二2２]章/;
+const RELEASE = /公開日|公開決定|公開時期|公開が決定|\d{4}年[^。！]{0,14}公開|\d{1,2}月\d{1,2}日[^。！]{0,14}公開/;
+export const matches = (title: string): boolean => SECOND.test(title) || (!/第\s*[一1１]章/.test(title) && RELEASE.test(title));
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
 const text = (html: string): string =>
@@ -38,31 +39,35 @@ const text = (html: string): string =>
     .trim();
 const field = (item: string, cls: string): string => text(new RegExp(`class="${cls}"[^>]*>([\\s\\S]*?)</`).exec(item)?.[1] ?? '');
 
-/** The entries of the news list; null when the list is not there, is empty, or an item cannot be read whole (changed layout). */
+const listItems = (html: string): string[] => html.split(/<li\b[^>]*class="p-news__list-item"/).slice(1);
+/** How many items the list has, readable or not. */
+export const itemCount = (html: string): number => listItems(html).length;
+
+/** The readable entries of the news list; null when none can be read (no list, empty, or a changed layout). */
 export function parseEntries(html: string, pageUrl: string): Entry[] | null {
-  const items = html.split(/<li\b[^>]*class="p-news__list-item"/).slice(1);
-  if (!items.length) return null;
   const out: Entry[] = [];
-  for (const raw of items) {
+  for (const raw of listItems(html)) {
     const item = raw.split('</li>')[0]!;
     const year = field(item, 'p-in_year');
     const day = field(item, 'p-in_date');
     const title = field(item, 'p-in_text');
     const href = /href="([^"]*)"/.exec(item)?.[1];
-    if (!/^\d{4}$/.test(year) || !/^\d{1,2}\.\d{1,2}$/.test(day) || !title || !href || !URL.canParse(href, pageUrl)) return null;
-    const link = new URL(href, pageUrl);
-    if (link.protocol !== 'https:') return null;
-    out.push({ date: `${year}.${day}`, title, link: link.href });
+    if (!/^\d{4}$/.test(year) || !/^\d{1,2}\.\d{1,2}$/.test(day) || !title) continue;
+    // an entry with a date and a title counts even when its link is odd: the list's own address is sent then
+    const link = href && URL.canParse(href, pageUrl) ? new URL(href, pageUrl) : null;
+    out.push({ date: `${year}.${day}`, title, link: link?.protocol === 'https:' ? link.href : pageUrl });
   }
-  return out;
+  return out.length ? out : null;
 }
 
 interface State {
   seen: string[];
   /** matching entries the owner has not been told yet */
   pending: Entry[];
-  /** true after a refusal: the page is not asked again until someone clears the row */
-  stopped?: boolean;
+  /** matching entries the inbox has not taken yet */
+  unwritten?: Entry[];
+  /** the refusal's status: the page is then not asked again until someone clears the row */
+  stopped?: number;
   fails?: number;
   /** alerts already raised, so each is raised once */
   alerted?: string[];
@@ -84,14 +89,20 @@ const hash = (s: string): string => {
   for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
   return h.toString(36);
 };
-const cut = (s: string, n: number): string => ([...s].length <= n ? s : `${[...s].slice(0, n - 1).join('')}…`);
+// the inbox counts UTF-16 units; whole characters are dropped until it fits
+const cut = (s: string, n: number): string => {
+  if (s.length <= n) return s;
+  const chars = [...s];
+  while (chars.join('').length > n - 1) chars.pop();
+  return `${chars.join('')}…`;
+};
 
 async function report(d: Deps, id: string, severity: 'urgent' | 'normal', summary: string, fallback: string): Promise<boolean> {
   const at = d.now.toISOString();
   const body = { site: 'mall', kind: 'stale', severity, id, consecutive: 1, firstFailedAt: at, lastSeen: at };
   let r = await postIncident(d.db, 'mall', { ...body, summary: cut(summary, 200) }, d.now);
-  // a title or address that looks like a credential is refused by the inbox: say it without them
-  if (!r.ok && r.error === 'credential_like_text') r = await postIncident(d.db, 'mall', { ...body, summary: fallback }, d.now);
+  // a title or address the inbox refuses (looks like a credential, too long): say it without them
+  if (!r.ok) r = await postIncident(d.db, 'mall', { ...body, summary: fallback }, d.now);
   if (!r.ok) d.log?.(`[page-watch] incident not written: ${r.error}`);
   return r.ok;
 }
@@ -110,8 +121,20 @@ async function alertOnce(d: Deps, page: Page, state: State, kind: string, what: 
   if (await report(d, id, 'normal', `PAGE-WATCH ${what}: ${page.url}`, `PAGE-WATCH ${what} (page ${hash(page.url)})`)) state.alerted = [...(state.alerted ?? []), kind];
 }
 
+const refused = (d: Deps, page: Page, state: State) => alertOnce(d, page, state, 'refused', `the site refused us (${state.stopped}), the page is no longer asked`);
+
+async function writeEntries(d: Deps, page: Page, state: State): Promise<void> {
+  const left: Entry[] = [];
+  for (const e of state.unwritten ?? []) {
+    const written = await report(d, `pagewatch:new:${hash(page.url)}:${hash(keyOf(e))}`, 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
+    if (!written) left.push(e);
+  }
+  state.unwritten = left;
+}
+
 async function watch(d: Deps, page: Page, state: State): Promise<void> {
-  if (state.stopped) return;
+  // refused: only the alert is retried, never the page
+  if (state.stopped) return refused(d, page, state);
   let status = 0;
   let html = '';
   try {
@@ -122,9 +145,8 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
     status = 0;
   }
   if (status === 403 || status === 429) {
-    state.stopped = true;
-    await alertOnce(d, page, state, 'refused', `the site refused us (${status}), the page is no longer asked`);
-    return;
+    state.stopped = status;
+    return refused(d, page, state);
   }
   if (status !== 200) {
     state.fails = (state.fails ?? 0) + 1;
@@ -138,14 +160,15 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
     return;
   }
   // readable again: a later fault is news again
-  state.alerted = (state.alerted ?? []).filter((k) => k === 'refused');
+  const partial = entries.length < itemCount(html);
+  state.alerted = (state.alerted ?? []).filter((k) => k === 'refused' || (partial && k === 'partial'));
+  if (partial) await alertOnce(d, page, state, 'partial', 'some items of the list cannot be read');
   for (const e of entries) {
     const key = keyOf(e);
     if (state.seen.includes(key)) continue;
     if (matches(e.title)) {
-      const written = await report(d, `pagewatch:new:${hash(page.url)}:${hash(key)}`, 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
-      if (!written) continue;
       state.pending.push(e);
+      state.unwritten = [...(state.unwritten ?? []), e];
     }
     state.seen.push(key);
   }
@@ -155,11 +178,15 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
 async function tellOwner(d: Deps, page: Page, state: State): Promise<void> {
   if (!d.tell) return;
   while (state.pending.length) {
-    const e = state.pending[0]!;
-    const sent = await d.tell(`【官方頁面有新消息】${page.name}\n${e.date} ${e.title}\n${e.link}\n（只是通知，網站沒有自動發布任何內容。）`);
-    if (sent === false) return;
-    state.pending.shift();
+    // taken off and saved before sending, so a broken round never sends it twice; put back only on a clear refusal
+    const e = state.pending.shift()!;
     await save(d.db, page.url, state, d.now);
+    const sent = await d.tell(`【官方頁面有新消息】${page.name}\n${e.date} ${e.title}\n${e.link}\n（只是通知，網站沒有自動發布任何內容。）`);
+    if (sent === false) {
+      state.pending.unshift(e);
+      await save(d.db, page.url, state, d.now);
+      return;
+    }
   }
 }
 
@@ -171,11 +198,14 @@ export async function runPageWatch(d: Deps, pages: readonly Page[] = PAGES): Pro
       if (i) await sleep(PAUSE_MS);
       const state = await load(d.db, page.url);
       await watch(d, page, state);
+      await writeEntries(d, page, state);
       // the state is saved before the message goes out, so an entry is never found twice
       await save(d.db, page.url, state, d.now);
       await tellOwner(d, page, state);
     } catch {
       d.log?.(`[page-watch] failed for ${hash(page.url)}`);
+      // never silence: a missing table or unreadable state becomes one incident (the same id every hour)
+      await report(d, `pagewatch:state:${hash(page.url)}`, 'normal', `PAGE-WATCH cannot run (table or state): ${page.url}`, `PAGE-WATCH cannot run (page ${hash(page.url)})`).catch(() => false);
     }
   }
 }
