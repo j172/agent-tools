@@ -32,7 +32,7 @@ export const CLAUDE_KINDS: Record<string, KindSpec> = {
   // The owner's planning agent assigns these tasks directly and cites the owner's decision they rest on.
   warroom_task: {
     allowed:
-      "A task assigned by Warroom (the owner's PM) under the owner's rulings; basis names the ruling or quotes the owner's words. Do only what goal asks, within forbidden, on the named site_account; you may save the changes it asks for. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless basis quotes the owner's own words asking for exactly that. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
+      "A task assigned by the owner's planning agent under the owner's rulings; basis names the ruling or quotes the owner's words. Do only what goal asks, within forbidden, on the named site_account; you may save the changes it asks for. Never pay, transfer money, buy, delete an account or listing, change a password, login or security setting, or post publicly unless basis quotes the owner's own words asking for exactly that. Stop at any login, CAPTCHA or OTP and report that. Report exactly what you changed.",
     required: [...TEMPLATE, 'basis'],
   },
 };

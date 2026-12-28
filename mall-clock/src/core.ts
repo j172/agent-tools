@@ -8,7 +8,7 @@ export interface DigestSlot {
   mode: Mode;
 }
 
-// TGDIGEST-SCHED-01. The ticket lists 17 11; 11:20 is used so that one */5 trigger can serve every job.
+// 11:20 rather than 11:17, so that one */5 trigger can serve every job.
 export const DIGEST_SLOTS: ReadonlyArray<DigestSlot> = [
   { utc: '00:25', mode: 'instant' },
   { utc: '11:20', mode: 'digest' },

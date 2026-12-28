@@ -1,4 +1,4 @@
-// mall-clock: ONE cron trigger (*/5) for the site uptime check (MALL-UPTIME-ALERT-01) and the mall Telegram digest dispatch (TGDIGEST-SCHED-01).
+// mall-clock: ONE cron trigger (*/5) for the site uptime check and the Telegram digest dispatch.
 import { type Delivery, type Outages, alertOncePerDay, digestModeAt, dispatchDigest, runUptime } from './core.ts';
 
 export interface Env {
