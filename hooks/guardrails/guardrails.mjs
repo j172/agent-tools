@@ -148,7 +148,7 @@ const NPM_WRITES = /^(?:ci|clean-install|ic|install-clean|install|i|in|add|insta
 function parseShell(src, ps) {
   const esc = ps ? '`' : '\\';
   const segments = [];
-  let seg = { words: [], subs: [], bodies: [] }, word = null, pending = [], ok = true;
+  let seg = { words: [], subs: [], bodies: [] }, word = null, pending = [], ok = true, simple = true;
   const add = (t) => { word = (word ?? '') + t; };
   const endWord = () => { if (word !== null) seg.words.push(word); word = null; };
   const endSeg = () => { endWord(); if (seg.words.length || seg.subs.length || seg.bodies.length) segments.push(seg); seg = { words: [], subs: [], bodies: [] }; };
@@ -210,6 +210,7 @@ function parseShell(src, ps) {
       const m = src.slice(i).match(/^<<(-?)[ \t]*(\\?)(["']?)([A-Za-z_][\w.-]*)\3/);
       if (!m) { add('<<'); i += 1; continue; }
       endWord();
+      simple = false;
       pending.push({ delim: m[4], quoted: Boolean(m[2] || m[3]), dash: Boolean(m[1]), seg });
       i += m[0].length - 1;
     } else if (c === '\n') {
@@ -226,12 +227,13 @@ function parseShell(src, ps) {
       }
       pending = [];
     } else if (c === ' ' || c === '\t' || c === '\r') endWord();
+    else if ('|<>()'.includes(c) || (!ps && c === '`')) { simple = false; if ('|()`'.includes(c) && !(c === '|' && src[i - 1] === '>')) endSeg(); else add(c); }
     else if ((c === '&' && (next === '>' || /[<>]/.test(src[i - 1] ?? ''))) || (c === '|' && src[i - 1] === '>')) add(c); // part of a redirect
     else if (';&|()'.includes(c) || (!ps && c === '`')) endSeg();
     else add(c);
   }
   endSeg();
-  return { segments, ok };
+  return { segments, ok, simple };
 }
 
 /** Drops what stands in front of the real command. */
@@ -275,9 +277,119 @@ function innerShell(tool, args, ps) {
   return null;
 }
 
+// The earlier check, word for word, in its own scope. A command is refused when it or the newer check refuses.
+export const earlierCheck = (() => {
+const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const exists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+const winPath = (p) => String(p).replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:/').replace(/(?<=.)\/+$/, '');
+/** The linked node_modules an install in `dir` would write to: npm uses the nearest folder upwards with a package.json or node_modules. */
+function linkedModules(dir) {
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (isLink(`${d}/node_modules`)) return `${d}/node_modules`;
+    if (exists(`${d}/package.json`) || exists(`${d}/node_modules`) || dirname(d) === d) return null;
+  }
+}
+const NPM_WRITES = /^(?:ci|clean-install|ic|install-clean|install|i|in|add|install-test|it|install-ci-test|cit|update|up|upgrade|uninstall|remove|rm|r|un|unlink|link|ln|prune|dedupe|ddp|rebuild|rb)$/;
+const WORDS = /"[^"]*"|'[^']*'|[^\s"']+/g;
+
+/** @returns {string | null} the linked node_modules that this command would change, otherwise null */
+function linkedInstall(command, cwd) {
+  let dir = winPath(cwd || '.');
+  for (const raw of String(command ?? '').split(/&&|\|\||[;\n|()]/)) {
+    let w = (raw.trim().match(WORDS) ?? []).map((x) => x.replace(/^["']|["']$/g, ''));
+    for (;;) { // wrappers in front of the real command
+      if (/^[A-Za-z_]\w*=/.test(w[0] ?? '')) w = w.slice(1);
+      else if (/^(?:rtk|bypass|time|command|exec|env|npx|call)$/i.test(w[0] ?? '')) w = w.slice(1);
+      else if (/^timeout$/i.test(w[0] ?? '')) w = w.slice(2);
+      else if (/^cmd(?:\.exe)?$/i.test(w[0] ?? '') && /^\/{1,2}c$/i.test(w[1] ?? '')) w = w.slice(2);
+      else break;
+    }
+    const tool = basename(winPath(w[0] ?? '')).toLowerCase().replace(/\.(?:cmd|exe|ps1)$/, '');
+    const args = w.slice(1);
+    const plain = args.filter((a) => !/^-|^\/[a-z]$|^\d*[<>]/i.test(a));
+    if (/^(?:cd|chdir|pushd|set-location|push-location|sl)$/.test(tool)) { if (plain[0]) dir = resolve(dir, winPath(plain[0])); continue; }
+    if (/^(?:npm|pnpm|yarn|bun)$/.test(tool)) {
+      let at = dir, verb = null;
+      for (let i = 0; i < args.length; i += 1) {
+        const m = args[i].match(/^(?:--prefix|--dir|--cwd|-C)(?:=(.*))?$/);
+        if (m) at = resolve(dir, winPath(m[1] ?? args[(i += 1)] ?? '.'));
+        else if (verb === null && !args[i].startsWith('-') && !/^\d*[<>]/.test(args[i])) verb = args[i].toLowerCase();
+      }
+      if (args.some((a) => /^(?:-g|--global|--dry-run|--package-lock-only|--version|-v|--help|-h)$/.test(a))) continue;
+      const writes = verb === null ? tool === 'yarn' : NPM_WRITES.test(verb) || (verb === 'audit' && args.includes('fix'));
+      const hit = writes && linkedModules(at);
+      if (hit) return hit;
+      continue;
+    }
+    // A recursive delete that goes into the link, or takes a folder that holds one. Removing the link alone (rmdir without /s, rm without -r) is right.
+    const recursive = tool === 'rimraf' || (tool === 'rm' && args.some((a) => /^-[a-z]*r|^--recursive$|^-recurse$/i.test(a))) || (/^(?:remove-item|ri|del|erase|rd|rmdir)$/.test(tool) && args.some((a) => /^-r(?:ecurse)?$|^\/s$/i.test(a)));
+    if (!recursive) continue;
+    for (const a of plain) {
+      const p = resolve(dir, winPath(a));
+      if (isLink(`${p}/node_modules`)) return `${p}/node_modules`;
+      const m = p.replace(/\\/g, '/').match(/^(.*?\/node_modules)(?:\/|$)/);
+      if (m && isLink(m[1])) return m[1];
+    }
+  }
+  return null;
+}
+return linkedInstall;
+})();
+
+/** The answer of the first check, else of the second. A fault in one never switches off the other. */
+export function either(first, second) {
+  const run = (check) => { try { return check(); } catch { return null; } };
+  return run(first) ?? run(second);
+}
+
 /** @returns {string | null} the linked node_modules that this command would change, otherwise null */
 export function linkedInstall(command, cwd, shell = 'Bash') {
-  return scan(String(command ?? ''), shell === 'PowerShell', { dir: shellPath(cwd || '.') }, 0);
+  // The earlier check goes first, on the command as it came.
+  return either(() => earlierCheck(command, cwd), () => newerCheck(command, cwd, shell));
+}
+
+function newerCheck(command, cwd, shell) {
+  const src = String(command ?? ''), ps = shell === 'PowerShell', dir = shellPath(cwd || '.');
+  // The plain split decides by default. The parser adds what it finds, and alone decides only for plain text.
+  return scan(src, ps, { dir }, 0) ?? (plainText(src, ps) ? null : plainSplit(src, { dir }) ?? quotedText(src, dir, 0));
+}
+
+/** True when the line only carries text: search patterns, echo and commit messages, with no pipe, substitution or redirect. */
+function plainText(src, ps) {
+  // PowerShell is never exempted, nor is a line with $' or a character outside plain printable text.
+  if (ps || /\$'|[^\t\n\x20-\x7E]/.test(src)) return false;
+  let parsed;
+  try { parsed = parseShell(src, ps); } catch { return false; }
+  return parsed.ok && parsed.simple && parsed.segments.every(({ words: w, subs }) => {
+    if (subs.length) return false;
+    if (/^(?:echo|write-output|grep|egrep|fgrep)$/i.test(w[0] ?? '')) return true;
+    if (w[0] === 'rg') return !w.some((a) => a.startsWith('--pre'));
+    if (w[0] === 'git') return (w[1] === '-C' ? w[3] : w[1]) === 'commit';
+    // PowerShell: one text put in a variable, for a commit message
+    return ps && /^\$\w+$/.test(w[0] ?? '') && w[1] === '=' && w.length === 3;
+  });
+}
+
+/** Each quoted text of a line that is not plain is read as a command line too, leading options dropped. */
+function quotedText(src, dir, depth) {
+  if (depth > 3) return null;
+  for (const m of src.matchAll(/"((?:\\[^]|[^"\\])*)"|'([^']*)'/g)) {
+    const text = (m[1] ?? m[2]).replace(/\\(["'])/g, '$1').replace(/^\s*(?:[-/]\S+\s+)+/, '');
+    const hit = plainSplit(text, { dir }) ?? quotedText(text, dir, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Every separator ends a command, quoted or not. */
+function plainSplit(src, at) {
+  for (const piece of src.split(/&&|\|\||[;\n|()]/)) {
+    let w = unwrap((piece.trim().match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((x) => x.replace(/^["']|["']$/g, '')));
+    while (/^cmd(?:\.exe)?$/i.test(w[0] ?? '') && /^\/{1,2}c$/i.test(w[1] ?? '')) w = unwrap(w.slice(2));
+    const hit = runs(toolOf(w), w.slice(1), at);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function scan(src, ps, at, depth) {
@@ -606,6 +718,8 @@ export function fetchesVideoHost(command, depth = 0) {
 }
 
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
+const linkedRefusal = (linked) => `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree. Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
+
 export function check(toolName, toolInput = {}, ctx = {}) {
   const cfg = ctx.config ?? DEFAULT_CONFIG;
   const t = String(toolName ?? '');
@@ -619,6 +733,9 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (t !== 'Bash' && t !== 'PowerShell') return null;
   const cmd = String(toolInput.command ?? '');
   if (!cmd) return null;
+  // First of all rules, on the command as it came: nothing read or trimmed it yet.
+  const early = either(() => earlierCheck(cmd, ctx.cwd ?? ctx.projectDir), () => null);
+  if (early) return linkedRefusal(early);
   // The "&" or "|" of a redirect (&>, >&, <&, >|) does not end a command: without it the rules below see the whole argument list.
   // A line end does end one, unless it is quoted or continued with \ or `.
   const lines = cmd.replace(/"(?:\\[^]|[^"\\])*"|'[^']*'|(?<![\\`]\r?)\r?\n/g, (m) => (/^["']/.test(m) ? m : ' ; '));
@@ -656,7 +773,7 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (git(String.raw`switch\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
 
   const linked = linkedInstall(cmd, ctx.cwd ?? ctx.projectDir, t);
-  if (linked) return `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree. Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
+  if (linked) return linkedRefusal(linked);
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';
