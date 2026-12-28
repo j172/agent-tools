@@ -707,6 +707,65 @@ export function fetchesAsBrowser(command, { ownHosts = [], cwd = '.', read = rea
   });
 }
 
+const RUNS_SCRIPT = /^(?:python[\d.]*|py|node|deno|bun|tsx|bash|sh|zsh|pwsh|powershell)$/i;
+
+/**
+ * What a line-by-line reading of statements does not show: commands in backticks, the text a shell is given in double quotes
+ * (with its own escaped quotes), and the pipelines. Quoted text and comments are not commands.
+ */
+function unfold(command) {
+  const bodies = [];
+  const text = command.replace(/\r\n/g, '\n').replace(/(?<!<)<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?\n)??[ \t]*\2(?=\n|\)|$)/g, (_, quote, tag, after, body = '') => {
+    bodies.push({ quoted: Boolean(quote), body });
+    return ` \u0001${bodies.length - 1}\u0001${after}`;
+  });
+  const ticked = bodies.filter((b) => !b.quoted).flatMap((b) => [...b.body.matchAll(/(?<!\\)\x60((?:\\[\s\S]|[^\x60\\])*)\x60/g)].map((m) => m[1]));
+  const plain = new Array(text.length).fill(false);
+  const pipelines = [[]];
+  let quote = '';
+  let start = 0;
+  const cut = (end, next, ends) => {
+    pipelines.at(-1).push(text.slice(start, end));
+    if (ends) pipelines.push([]);
+    start = next;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === "'") { if (ch === "'") quote = ''; continue; }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '\x60') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '\x60') j += text[j] === '\\' ? 2 : 1;
+      if (j < text.length) { ticked.push(text.slice(i + 1, j)); i = j; }
+      continue;
+    }
+    if (quote === '"') { if (ch === '"') quote = ''; continue; }
+    plain[i] = true;
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '#' && (i === 0 || /\s/.test(text[i - 1]))) { while (i + 1 < text.length && text[i + 1] !== '\n') i += 1; }
+    else if (ch === '|' && text[i + 1] !== '|' && text[i - 1] !== '>') cut(i, i + 1, false);
+    else if (ch === ';' || ch === '\n') cut(i, i + 1, true);
+    else if ((ch === '&' || ch === '|') && text[i + 1] === ch) { cut(i, i + 2, true); i += 1; }
+  }
+  cut(text.length, text.length, false);
+  const fill = (part) => part.replace(/\u0001(\d+)\u0001/g, (_, n) => bodies[Number(n)]?.body ?? '');
+  const shells = [...text.matchAll(/(?<![\w.-])(?:bash|sh|zsh)(?:\.exe)?(?:[ \t]+-[a-z]+)*[ \t]+-[a-z]*c[ \t]+"((?:\\[\s\S]|[^"\\])*)"/g)]
+    // the shell has to be what runs, not a word handed to something else
+    .filter((m) => plain[m.index] && program(text.slice(0, m.index).split(/[;&|\n(]/).at(-1) + 'bash').head === 'bash')
+    .map((m) => m[1].replace(/\\(["\\$\x60])/g, '$1'));
+  return { inner: [...ticked, ...shells], pipelines: pipelines.map((parts) => parts.map(fill)) };
+}
+
+/** A script, or a shell or interpreter that takes what it works on from its input. */
+function takesInput(statement) {
+  const parts = program(statement);
+  const { head, rest } = parts;
+  if (/\.(?:sh|ps1|py)$/i.test(head)) return true;
+  if (!RUNS_SCRIPT.test(head)) return false;
+  // A program given in place is in sight: it matters only when it can reach the network.
+  return /\s(?:-[a-z]*c|-e|-p|-Command)\s/i.test(rest) ? NET_CODE.test(rest) : true;
+}
+
 /** True when a fetching command names a video host. */
 export function fetchesVideoHost(command, depth = 0) {
   const whole = String(command ?? '');
@@ -714,6 +773,12 @@ export function fetchesVideoHost(command, depth = 0) {
   if (/\.(?:Download(?:String|File|Data)|OpenRead|Get(?:String|Stream|ByteArray)?Async)\w*\s*\(\s*['"][^'"]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/i.test(whole)) return true;
   const held = [...whole.matchAll(/(?:^|[\s;&|({])\$?([A-Za-z_]\w*)\s*=\s*["']?[^\s"';|]*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)/gi)].map((m) => m[1]);
   const uses = (statement) => held.some((name) => new RegExp(String.raw`\$(?:env:)?\{?${name}\b`).test(statement));
+  if (depth < 3) {
+    const { inner, pipelines } = unfold(whole);
+    if (inner.some((text) => fetchesVideoHost(text, depth + 1))) return true;
+    // an address on one side of a pipe, or in a here-string, and a script that takes it on the other
+    if (pipelines.some((parts) => parts.some((part, i) => takesInput(part) && (parts.slice(0, i).some((p) => VIDEO_HOST.test(p)) || VIDEO_HOST.test(/<<<[\s\S]*/.exec(part)?.[0] ?? ''))))) return true;
+  }
   return statements(whole).some((statement) => {
     const parts = program(statement);
     const { head } = parts;
