@@ -6,6 +6,7 @@ Small, dependency-free skills for AI coding agents. No secrets belong in this re
 
 | Path | What it is |
 |---|---|
+| `page-reader/` | Reads one public, script-built web page in a clean, signed-out Chrome and prints its text. It names itself honestly, treats a refusal as final, keeps a local block list and runs one browser at a time. See `page-reader/README.md`. |
 | `muse-inbox/` | A task inbox that lets Claude Code hand safe, allow-listed tasks to Meta Muse: a Cloudflare Worker with D1, serving MCP over HTTPS, with every task kind denied unless allow-listed. See `muse-inbox/README.md`; deploy it from that folder with wrangler. |
 | `incident-inbox/` | An incident ticket inbox: a Cloudflare Worker with D1 that a site's self-checks and deploy workflow post incidents to, so incident tickets live off the PC. It uses per-sender bearer tokens and is built like muse-inbox. Deploy it from that folder with wrangler. |
 | `claude-clean/` | A one-command cleanup of local Claude Code sessions on Windows: it stops orphaned or duplicate claude.exe processes and deletes the transcripts of sessions that have ended, keeping memory. See `claude-clean/README.md`. |
