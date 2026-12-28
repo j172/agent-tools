@@ -7,7 +7,8 @@
 // Blocks by config: pushing protected branches (except from allowed worktree folder names), merging PRs (same),
 //   editing forbidden paths, editing an existing tracked test file the ticket did not list, ports per worktree-name pattern.
 // Stop hook (config stopGate): red `npm run typecheck` or red changed tests block finishing, at most STOP_BUDGET times in a row.
-// Fails open: bad stdin JSON, a bad config, a crash or a missing `node` leave the call allowed (exit codes other than 2 never block).
+// Fails closed: unreadable stdin or an error inside a check refuses the call; with a missing or broken config the strictest
+// project rules apply. A hook that cannot start (no `node`, a damaged file) or is cut off by its timeout cannot refuse anything.
 // It only ever ADDS blocks. Exit 2 + stderr = block; exit 0 = allow. No network, no secrets read.
 // Input: Claude Code hook JSON on stdin ({ tool_name, tool_input, cwd, hook_event_name }).
 import { basename, dirname, join, resolve } from 'node:path';
@@ -92,7 +93,9 @@ export function wikiRawUrl(text) {
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const TEST_FILE = /(?:^|\/)tests\/[^/]+\.test\.(?:ts|mts|cts|js|mjs|cjs)$/;
 function gitTracked(file, cwd) {
-  try { return spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd, stdio: 'ignore', timeout: 5000 }).status === 0; } catch { return false; }
+  const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd, stdio: 'ignore', timeout: 5000 });
+  if (r.error || r.status === null) throw new Error('git did not answer');
+  return r.status === 0;
 }
 
 /** Repo-relative, slash-normalized form of an absolute edit path under the project dir ('' when outside it). */
@@ -336,9 +339,13 @@ function linkedInstall(command, cwd) {
 return linkedInstall;
 })();
 
+// Errors seen while one call is checked. A rule that fails lets the others run, and the call is refused all the same.
+let faults = 0;
+const attempt = (check, otherwise) => { try { return check(); } catch { faults += 1; return otherwise; } };
+
 /** The answer of the first check, else of the second. A fault in one never switches off the other. */
 export function either(first, second) {
-  const run = (check) => { try { return check(); } catch { return null; } };
+  const run = (check) => attempt(check, null);
   return run(first) ?? run(second);
 }
 
@@ -359,7 +366,7 @@ function plainText(src, ps) {
   // PowerShell is never exempted, nor is a line with $' or a character outside plain printable text.
   if (ps || /\$'|[^\t\n\x20-\x7E]/.test(src)) return false;
   let parsed;
-  try { parsed = parseShell(src, ps); } catch { return false; }
+  try { parsed = parseShell(src, ps); } catch { faults += 1; return false; }
   return parsed.ok && parsed.simple && parsed.segments.every(({ words: w, subs }) => {
     if (subs.length) return false;
     if (/^(?:echo|write-output|grep|egrep|fgrep)$/i.test(w[0] ?? '')) return true;
@@ -395,8 +402,8 @@ function plainSplit(src, at) {
 function scan(src, ps, at, depth) {
   if (depth > 5) return null;
   let segments, ok = false;
-  // The hook fails open, so a parser crash must not switch this rule (or the ones after it) off.
-  try { ({ segments, ok } = parseShell(src, ps)); } catch { ok = false; }
+  // A parser crash must not switch this rule (or the ones after it) off.
+  try { ({ segments, ok } = parseShell(src, ps)); } catch { faults += 1; ok = false; }
   // Unbalanced quotes: read every piece as a command, which refuses more rather than less.
   if (!ok) segments = src.split(/&&|\|\||[;&\n|()]/).map((p) => ({ words: (p.match(/[^\s"']+/g) ?? []), subs: [], bodies: [] }));
   const readsStdin = segments.some((g) => { const w = unwrap(g.words); return innerShell(toolOf(w), w.slice(1), ps)?.stdin; });
@@ -550,7 +557,7 @@ export function statements(command) {
     out[out.length - 1] += ch;
   }
   return out.map((s) => s.replace(/\u0001(\d+)\u0001/g, (_, n) => {
-    const { opening, body } = bodies[Number(n)];
+    const { opening, body } = bodies[Number(n)] ?? { opening: '', body: '' };
     return /\b(?:python[\d.]*|py|node|deno|bun|bash|sh|pwsh|powershell)\b/i.test(`${opening} ${s}`) ? ` ${body}` : ' ';
   }));
 }
@@ -720,11 +727,32 @@ export function fetchesVideoHost(command, depth = 0) {
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
 const linkedRefusal = (linked) => `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree. Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
 
+export const INTERNAL_ERROR = 'the guard had an internal error, stop and tell SA';
+
+/**
+ * The one safety net around every rule: an error refuses the call.
+ * ctx.probe(name), for tests only, runs at the start of an inner check; all it can do is make that check fail.
+ * @returns {string | null} the reason when the call must be blocked, otherwise null
+ */
 export function check(toolName, toolInput = {}, ctx = {}) {
+  faults = 0;
+  try {
+    const reason = rules(toolName, toolInput, ctx);
+    return reason ?? (faults ? INTERNAL_ERROR : null);
+  } catch {
+    return INTERNAL_ERROR;
+  }
+}
+
+function rules(toolName, toolInput, ctx) {
+  const step = (name, fn) => () => { ctx.probe?.(name); return fn(); };
   const cfg = ctx.config ?? DEFAULT_CONFIG;
   const t = String(toolName ?? '');
-  if (EDIT_TOOLS.has(t)) return forbiddenPathBlock(t, toolInput, ctx) ?? testEditBlock(t, toolInput, ctx);
+  if (EDIT_TOOLS.has(t)) {
+    return attempt(step('forbidden', () => forbiddenPathBlock(t, toolInput, ctx)), null) ?? attempt(step('testEdit', () => testEditBlock(t, toolInput, ctx)), null);
+  }
   if (t === 'Read' || t === 'Grep') {
+    ctx.probe?.('read');
     const p = String(toolInput.file_path ?? toolInput.path ?? '');
     const g = String(toolInput.glob ?? '');
     if (new RegExp(ENV_FILE).test(` ${p}`) || /(^|[\\/])\.env(\.|$)/.test(g)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
@@ -734,7 +762,8 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const cmd = String(toolInput.command ?? '');
   if (!cmd) return null;
   // First of all rules, on the command as it came: nothing read or trimmed it yet.
-  const early = either(() => earlierCheck(cmd, ctx.cwd ?? ctx.projectDir), () => null);
+  const earlier = step('earlier', () => earlierCheck(cmd, ctx.cwd ?? ctx.projectDir));
+  const early = either(earlier, () => null);
   if (early) return linkedRefusal(early);
   // The "&" or "|" of a redirect (&>, >&, <&, >|) does not end a command: without it the rules below see the whole argument list.
   // A line end does end one, unless it is quoted or continued with \ or `.
@@ -744,12 +773,10 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
 
-  if (fetchesVideoHost(cmd)) return 'this video site may be read only through its official interface; use the official API.';
-  // The hook allows the call when check() throws, so a fault in this rule must not skip the ones below.
-  let asBrowser = false;
-  try { asBrowser = fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript }); } catch { asBrowser = false; }
+  if (attempt(step('video', () => fetchesVideoHost(cmd)), false)) return 'this video site may be read only through its official interface; use the official API.';
+  const asBrowser = attempt(step('browser', () => fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript })), false);
   if (asBrowser) return "a request to a site that is not ours may not pretend to be a browser; use the user agent data-research-bot/1.0, and if the site refuses that, record the refusal and use another source.";
-  if (cfg.blockWikiRawUrl && wikiRawUrl(cmd)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
+  if (attempt(step('wiki', () => cfg.blockWikiRawUrl && wikiRawUrl(cmd)), false)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 
   const git = (re) => new RegExp(String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+` + re).test(c);
   if (git(String.raw`reset\b[^;&|]*--hard`)) return 'git reset --hard discards work.';
@@ -772,18 +799,19 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   if (git(String.raw`checkout\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|\s--\s+(?!${scratchPath}(?:\s+${scratchPath})*\s*(?:$|;|\||&&))\.|\s\.(?:\s|$))`) || git(String.raw`restore\b[^;&|]*(?:\s\.(?:\s|$)|--source\b[^;&|]*\s\.(?:\s|$))`)) return 'checkout -f / checkout . / restore . discard working-tree changes.';
   if (git(String.raw`switch\b[^;&|]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|--force\b|--discard-changes\b)`)) return 'git switch -f / --discard-changes discards working-tree changes.';
 
-  const linked = linkedInstall(cmd, ctx.cwd ?? ctx.projectDir, t);
+  ctx.probe?.('git');
+  const linked = either(earlier, step('newer', () => newerCheck(cmd, ctx.cwd ?? ctx.projectDir, t)));
   if (linked) return linkedRefusal(linked);
 
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(READ_VERB, 'i').test(c)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
   if (new RegExp(ENV_FILE).test(` ${c}`) && new RegExp(ENV_ARG_VERB, 'i').test(c)) return 'naming the .env file in --env-file, copy, move or file-reader calls is not allowed. Ask the user to run the command.';
 
-  if ((t === 'PowerShell' || /\b(?:pwsh|powershell)\b/i.test(c)) && powershellEnvRead(cmd)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
+  if ((t === 'PowerShell' || /\b(?:pwsh|powershell)\b/i.test(c)) && attempt(step('powershell', () => powershellEnvRead(cmd)), false)) return 'reading .env files is not allowed. Ask the user to run the command and paste the output.';
 
   if (inside) {
     for (const rule of cfg.portRules) {
       let dirRe;
-      try { dirRe = new RegExp(rule.dirPattern, 'i'); } catch { continue; }
+      try { dirRe = new RegExp(rule.dirPattern, 'i'); } catch { faults += 1; continue; }
       if (!dirRe.test(dir)) continue;
       const ports = rule.blockedPorts.join('|');
       if (new RegExp(String.raw`(?:--port[ =]|-p[ =]?|PORT=|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|:)(?:${ports})\b`).test(c)) return rule.message;
@@ -792,13 +820,46 @@ export function check(toolName, toolInput = {}, ctx = {}) {
   return null;
 }
 
+/**
+ * The config for a live call. Missing, unparseable or partly ignored: the strictest project rules, on the whole project
+ * folder (pushing protected branches, merging and editing tracked tests are then refused), and broken = true.
+ */
+export function hookConfig(projectDir, deps = {}) {
+  const read = deps.read ?? ((p) => readFileSync(p, 'utf8'));
+  try {
+    const raw = JSON.parse(read(join(String(projectDir), CONFIG_PATH)));
+    const config = normalizeConfig(raw);
+    const ignored = (k) => k in raw && (k === 'portRules' ? config[k].length !== raw[k].length : config[k] !== raw[k]);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(DEFAULT_CONFIG).some(ignored)) throw new Error('bad config');
+    for (const rule of config.portRules) new RegExp(rule.dirPattern, 'i');
+    return { config, broken: false };
+  } catch {
+    return { config: { ...DEFAULT_CONFIG, checkoutRoots: [String(projectDir)], testEditDeny: true, blockWikiRawUrl: true }, broken: true };
+  }
+}
+
+/** True when the event has the shape the rules read. */
+function readable(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.hook_event_name === 'Stop') return true;
+  const input = ev.tool_input;
+  if (typeof ev.tool_name !== 'string' || !input || typeof input !== 'object') return false;
+  return !/^(?:Bash|PowerShell)$/.test(ev.tool_name) || typeof input.command === 'string';
+}
+
+function refuse(text) {
+  process.stderr.write(`${text}\n`);
+  process.exit(2);
+}
+
 async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   let ev;
-  try { ev = JSON.parse(raw); } catch { process.exit(0); }
-  const projectDir = process.env.CLAUDE_PROJECT_DIR ?? ev.cwd;
-  const config = loadConfig(projectDir);
+  try { ev = JSON.parse(raw); } catch { refuse(INTERNAL_ERROR); }
+  if (!readable(ev)) refuse(INTERNAL_ERROR);
+  const projectDir = process.env.CLAUDE_PROJECT_DIR ?? ev.cwd ?? process.cwd();
+  const { config, broken } = hookConfig(projectDir);
   if (ev.hook_event_name === 'Stop') {
     let msg = null;
     try { msg = stopCheck({ cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config }); } catch { process.exit(0); }
@@ -806,12 +867,13 @@ async function main() {
     process.exit(0);
   }
   let reason = null;
-  try { reason = check(ev.tool_name, ev.tool_input, { cwd: ev.cwd, projectDir: process.env.CLAUDE_PROJECT_DIR, config }); } catch { process.exit(0); }
+  reason = check(ev.tool_name, ev.tool_input, { cwd: ev.cwd, projectDir, config });
+  if (reason === INTERNAL_ERROR) refuse(reason);
   if (reason) {
-    process.stderr.write(`BLOCKED by project guardrail: ${reason} If this is really needed, ask ${config.escalateTo}.\n`);
-    process.exit(2);
+    const note = broken ? " (The guard's project config is missing or broken: stop and tell SA.)" : '';
+    refuse(`BLOCKED by project guardrail: ${reason} If this is really needed, ask ${config.escalateTo}.${note}`);
   }
   process.exit(0);
 }
 
-if (process.argv[1] && /guardrails\.mjs$/.test(process.argv[1].replace(/\\/g, '/'))) main();
+if (process.argv[1] && /guardrails\.mjs$/.test(process.argv[1].replace(/\\/g, '/'))) main().catch(() => refuse(INTERNAL_ERROR));
