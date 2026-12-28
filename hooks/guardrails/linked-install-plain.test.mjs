@@ -1,0 +1,29 @@
+// Linked installs: only plain text is taken as data; every other line is also read the plain way. The strings here are
+// passed to the check function and never run. Run: node --test linked-install-plain.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { linkedInstall } from './guardrails.mjs';
+
+const root = mkdtempSync(join(tmpdir(), 'linked-plain-')).replace(/\\/g, '/');
+mkdirSync(`${root}/shared/node_modules`, { recursive: true });
+mkdirSync(`${root}/linked`, { recursive: true });
+writeFileSync(`${root}/linked/package.json`, '{}');
+symlinkSync(`${root}/shared/node_modules`, `${root}/linked/node_modules`, 'junction');
+const L = `${root}/linked`;
+
+test('other lines are also read the plain way', () => {
+  for (const c of ['echo "npm ci" | sh', "echo 'npm ci' > a.sh; sh a.sh", "x='npm ci'; $x", 'ssh host "npm ci"'])
+    assert.ok(linkedInstall(c, L), c);
+});
+
+test('search patterns, echo and commit messages stay data', () => {
+  for (const c of [
+    'echo "a; npm ci"', "echo '$(npm ci)'", 'grep -E "npm (ci|install)" docs', 'rg "a; npm ci" docs',
+    'git commit -m "docs\n\nnever (npm ci) here"', 'git -C x commit -m "a; npm ci"',
+  ]) assert.equal(linkedInstall(c, L), null, c);
+  for (const c of ['Write-Output "a; npm ci"', "$m = @'\nnpm ci\n'@\ngit commit -m $m"])
+    assert.equal(linkedInstall(c, L, 'PowerShell'), null, c);
+});

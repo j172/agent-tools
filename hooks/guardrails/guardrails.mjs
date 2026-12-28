@@ -148,7 +148,7 @@ const NPM_WRITES = /^(?:ci|clean-install|ic|install-clean|install|i|in|add|insta
 function parseShell(src, ps) {
   const esc = ps ? '`' : '\\';
   const segments = [];
-  let seg = { words: [], subs: [], bodies: [] }, word = null, pending = [], ok = true;
+  let seg = { words: [], subs: [], bodies: [] }, word = null, pending = [], ok = true, simple = true;
   const add = (t) => { word = (word ?? '') + t; };
   const endWord = () => { if (word !== null) seg.words.push(word); word = null; };
   const endSeg = () => { endWord(); if (seg.words.length || seg.subs.length || seg.bodies.length) segments.push(seg); seg = { words: [], subs: [], bodies: [] }; };
@@ -210,6 +210,7 @@ function parseShell(src, ps) {
       const m = src.slice(i).match(/^<<(-?)[ \t]*(\\?)(["']?)([A-Za-z_][\w.-]*)\3/);
       if (!m) { add('<<'); i += 1; continue; }
       endWord();
+      simple = false;
       pending.push({ delim: m[4], quoted: Boolean(m[2] || m[3]), dash: Boolean(m[1]), seg });
       i += m[0].length - 1;
     } else if (c === '\n') {
@@ -226,12 +227,13 @@ function parseShell(src, ps) {
       }
       pending = [];
     } else if (c === ' ' || c === '\t' || c === '\r') endWord();
+    else if ('|<>()'.includes(c) || (!ps && c === '`')) { simple = false; if ('|()`'.includes(c) && !(c === '|' && src[i - 1] === '>')) endSeg(); else add(c); }
     else if ((c === '&' && (next === '>' || /[<>]/.test(src[i - 1] ?? ''))) || (c === '|' && src[i - 1] === '>')) add(c); // part of a redirect
     else if (';&|()'.includes(c) || (!ps && c === '`')) endSeg();
     else add(c);
   }
   endSeg();
-  return { segments, ok };
+  return { segments, ok, simple };
 }
 
 /** Drops what stands in front of the real command. */
@@ -277,7 +279,45 @@ function innerShell(tool, args, ps) {
 
 /** @returns {string | null} the linked node_modules that this command would change, otherwise null */
 export function linkedInstall(command, cwd, shell = 'Bash') {
-  return scan(String(command ?? ''), shell === 'PowerShell', { dir: shellPath(cwd || '.') }, 0);
+  const src = String(command ?? ''), ps = shell === 'PowerShell', dir = shellPath(cwd || '.');
+  // The plain split decides by default. The parser adds what it finds, and alone decides only for plain text.
+  return scan(src, ps, { dir }, 0) ?? (plainText(src, ps) ? null : plainSplit(src, { dir }) ?? quotedText(src, dir, 0));
+}
+
+/** True when the line only carries text: search patterns, echo and commit messages, with no pipe, substitution or redirect. */
+function plainText(src, ps) {
+  let parsed;
+  try { parsed = parseShell(src, ps); } catch { return false; }
+  return parsed.ok && parsed.simple && parsed.segments.every(({ words: w, subs }) => {
+    if (subs.length) return false;
+    if (/^(?:echo|write-output|grep|egrep|fgrep)$/i.test(w[0] ?? '')) return true;
+    if (w[0] === 'rg') return !w.some((a) => a.startsWith('--pre'));
+    if (w[0] === 'git') return (w[1] === '-C' ? w[3] : w[1]) === 'commit';
+    // PowerShell: one text put in a variable, for a commit message
+    return ps && /^\$\w+$/.test(w[0] ?? '') && w[1] === '=' && w.length === 3;
+  });
+}
+
+/** Each quoted text of a line that is not plain is read as a command line too, leading options dropped. */
+function quotedText(src, dir, depth) {
+  if (depth > 3) return null;
+  for (const m of src.matchAll(/"((?:\\[^]|[^"\\])*)"|'([^']*)'/g)) {
+    const text = (m[1] ?? m[2]).replace(/\\(["'])/g, '$1').replace(/^\s*(?:[-/]\S+\s+)+/, '');
+    const hit = plainSplit(text, { dir }) ?? quotedText(text, dir, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Every separator ends a command, quoted or not. */
+function plainSplit(src, at) {
+  for (const piece of src.split(/&&|\|\||[;\n|()]/)) {
+    let w = unwrap((piece.trim().match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((x) => x.replace(/^["']|["']$/g, '')));
+    while (/^cmd(?:\.exe)?$/i.test(w[0] ?? '') && /^\/{1,2}c$/i.test(w[1] ?? '')) w = unwrap(w.slice(2));
+    const hit = runs(toolOf(w), w.slice(1), at);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function scan(src, ps, at, depth) {
