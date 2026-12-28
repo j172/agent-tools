@@ -73,6 +73,12 @@ test('text that only looks like them passes', () => {
   for (const command of allowed) assert.equal(fetchesVideoHost(command), false, command);
 });
 
+test('a long row of options is read quickly', () => {
+  const started = Date.now();
+  assert.equal(fetchesVideoHost(`bash ${'--x '.repeat(26)}get.sh ${V}`), false);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+
 test('through the whole check', () => {
   assert.notEqual(check('Bash', { command: refused[0] }, { cwd: '/w', config: DEFAULT_CONFIG }), null);
   assert.equal(check('Bash', { command: allowed[0] }, { cwd: '/w', config: DEFAULT_CONFIG }), null);

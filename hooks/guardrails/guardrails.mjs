@@ -754,7 +754,7 @@ function unfold(command) {
   }
   cut(text.length, text.length, false);
   const held = (part) => [...part.matchAll(/\u0001(\d+)\u0001/g)].map((m) => bodies[Number(m[1])]?.body ?? '').join('\n');
-  const shells = [...text.matchAll(/(?<![\w.-])(?:bash|sh|zsh|dash)(?:\.exe)?(?:[ \t]+(?:-[a-zA-Z]*o[ \t]+\w+|--?[\w-]+))*?[ \t]+-[a-zA-Z]*c[ \t]+"((?:\\[\s\S]|[^"\\])*)"/g)]
+  const shells = [...text.matchAll(/(?<![\w.-])(?:bash|sh|zsh|dash)(?:\.exe)?(?:[ \t]+(?:-[a-zA-Z]*o[ \t]+\w+|-[\w-]+))*?[ \t]+-[a-zA-Z]*c[ \t]+"((?:\\[\s\S]|[^"\\])*)"/g)]
     // the shell has to be what runs, not a word handed to something else
     .filter((m) => plain[m.index] && /^(?:bash|sh|zsh|dash)$/.test(program(text.slice(0, m.index).split(/[;&|\n(]/).at(-1) + 'bash').head))
     .map((m) => m[1].replace(/\\(["\\$\x60])/g, '$1'));
@@ -783,19 +783,26 @@ function takesInput(part) {
 
 /** True when some part of a command is handed a video address by a pipe, a here-document or a here-string. */
 function handsVideoAddress({ pipelines, held, after }) {
-  return pipelines.some((chain) => chain.some((part, i) => {
-    const piped = chain.slice(0, i).some((p) => VIDEO_HOST.test(p.text) || VIDEO_HOST.test(held(p.text)));
-    // A loop or a group behind a pipe runs on past the next ";": what follows it is what reads the pipe.
-    if (piped && /^\s*&?\s*(?:while|until|for|if|\{|\()/.test(part.text)) {
-      const tail = after(part.at);
-      if (FETCH_WORD.test(tail) || NET_CODE.test(tail)) return true;
-    }
-    const kind = takesInput(part.text);
-    if (!kind) return false;
-    if (piped) return true;
-    const here = /<<<[\s\S]*/.exec(part.text)?.[0] ?? '';
-    return kind === 'script' && (VIDEO_HOST.test(here) || VIDEO_HOST.test(held(part.text)));
-  }));
+  // What follows the first loop or group behind a pipe holds what follows any later one: it is read once.
+  let readOn = false;
+  return pipelines.some((chain) => {
+    let seen = false;
+    return chain.some((part) => {
+      const piped = seen;
+      seen = seen || VIDEO_HOST.test(part.text) || VIDEO_HOST.test(held(part.text));
+      // A loop or a group behind a pipe runs on past the next ";": what follows it is what reads the pipe.
+      if (piped && !readOn && /^\s*&?\s*(?:while|until|for|if|\{|\()/.test(part.text)) {
+        readOn = true;
+        const tail = after(part.at);
+        if (FETCH_WORD.test(tail) || NET_CODE.test(tail)) return true;
+      }
+      const kind = takesInput(part.text);
+      if (!kind) return false;
+      if (piped) return true;
+      const here = /<<<[\s\S]*/.exec(part.text)?.[0] ?? '';
+      return kind === 'script' && (VIDEO_HOST.test(here) || VIDEO_HOST.test(held(part.text)));
+    });
+  });
 }
 
 /** True when a fetching command names a video host. */
