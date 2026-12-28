@@ -724,6 +724,85 @@ export function fetchesVideoHost(command, depth = 0) {
   });
 }
 
+// Text only: the two fetch rules above read words, so a program that merely handles text (a search, a data script, a file
+// being written) would be refused. It passes when every program in the command is one that cannot send a request. Anything
+// that cannot be shown to be so stays refused.
+const TEXT_TOOL = /^(?:cd|ls|cat|grep|rg|head|tail|cut|echo|printf|sort|uniq|wc|tr|date|pwd|sed|git|for|do|done|if|then|fi|else|test|\[|true|false|sleep|mkdir)$/;
+const GIT_READS = /^(?:log|show|grep|status|diff|rev-parse|ls-files|ls-tree|add|commit|push|fetch)$/;
+const JS_MODULE = /^(?:node:)?(?:fs|fs\/promises|path|util|url|os|crypto|readline|assert)$/;
+const PY_MODULE = /^(?:io|json|re|sys|csv|collections|datetime|pathlib|unicodedata|glob|difflib|itertools|hashlib|math|time|string|textwrap)$/;
+const JS_REACH = /\bfetch(?![-\w])|\b(?:eval|Function|WebSocket|XMLHttpRequest|EventSource|globalThis|global|constructor|Reflect|createRequire|getBuiltinModule|mainModule|dlopen|binding)\b|\bprocess\s*\[|\brequire\b(?!\s*\(\s*['"])|\bexport\b[^;\n]*\bfrom\s*['"]|\\u00[4-7]|\\x[4-7]/;
+const PY_REACH = /(?<![.\w])compile\b|\b(?:eval|exec|getattr|globals|locals|vars|breakpoint|system|popen|startfile|fork|spawn\w*|execv\w*|builtins)\b|__(?!(?:name|main|file)__)\w+__|\.(?:os|sys|modules)\b|\bfrom\s+\w+\s+import\s+[^\n;]*\b(?:os|sys|modules)\b/;
+
+function offlineJs(source) {
+  const code = source.replace(/^\s*\/\/.*$/gm, '');
+  if (JS_REACH.test(code)) return false;
+  const imports = [...code.matchAll(/\bimport\s+(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]|\bimport\.meta\b/g)];
+  if (imports.length !== (code.match(/\bimport\b/g) ?? []).length) return false;
+  const required = [...code.matchAll(/\brequire\s*\(\s*['"]([^'"]*)['"]\s*\)/g)];
+  if (required.length !== (code.match(/\brequire\b/g) ?? []).length) return false;
+  return [...imports, ...required].every((m) => m[1] === undefined || JS_MODULE.test(m[1]));
+}
+
+function offlinePython(code) {
+  if (PY_REACH.test(code)) return false;
+  const imports = [...code.matchAll(/(?<![\w.])(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*))/g)];
+  if (imports.length !== (code.match(/\bimport\b/g) ?? []).length) return false;
+  return imports.every((m) => (m[1] ?? m[2]).split(',').every((name) => PY_MODULE.test(name.trim().split(/[ \t]/)[0].split('.')[0])));
+}
+
+/** node or python with its program in sight: given with -c or -e, in a here-document, or in a script file that can be read. */
+function offlineProgram({ head, rest }, { whole, bodies, read, cwd }) {
+  const python = /^(?:python[\d.]*|py)$/i.test(head);
+  const offline = python ? offlinePython : offlineJs;
+  const args = rest.slice(rest.search(/\s|$/));
+  const given = (python ? /^(?:\s+-[IBu])*\s+-c\s+([\s\S]+)$/ : /^(?:\s+--input-type=\w+)?\s+(?:-e|-p|--eval|--print)\s+([\s\S]+)$/).exec(args)?.[1];
+  // In double quotes the shell puts values into the program before it runs, so it is not the program that will run.
+  if (given !== undefined) return !/^"[^"]*\$/.test(given) && offline(given);
+  const body = bodies.find((b) => b.trim() && args.trim().endsWith(b.trim()));
+  if (body !== undefined) return /^(?:\s*-[IBu])*(?:\s*-(?:[ \t]+[^-\s]\S*)*)?\s*$/.test(args.trim().slice(0, -body.trim().length)) && offline(body);
+  const match = (python ? /^(?:\s+-[IBu])*\s+/ : /^\s+/).exec(args);
+  const file = match && /^(?:"([^"\n]+\.(?:py|mjs|cjs|js))"|'([^'\n]+\.(?:py|mjs|cjs|js))'|([^\s"'<>$-][^\s"'<>$]*\.(?:py|mjs|cjs|js)))(?=\s|$)/.exec(args.slice(match[0].length));
+  const name = file?.[1] ?? file?.[2] ?? file?.[3];
+  if (!name || python !== /\.py$/i.test(name)) return false;
+  // A program in this command that names the script may be writing it: what is on disk now is then not what will run.
+  if (bodies.some((b) => b.includes(name.split(/[\\/]/).pop()))) return false;
+  const moved = [...whole.matchAll(/(?:^|[;&|\n]\s*)(?:cd|pushd)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g)].at(-1);
+  const base = moved ? resolve(cwd, winPath(moved[1] ?? moved[2] ?? moved[3])) : cwd;
+  const text = read(resolve(base, winPath(name)));
+  return Boolean(text) && offline(text);
+}
+
+/** True when no program in the command can send a request. Bash only. */
+export function sendsNothing(command, { cwd = '.', read = readScript } = {}) {
+  const whole = String(command ?? '').replace(/\r\n/g, '\n');
+  const bodies = [];
+  let expands = false;
+  const bare = whole.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?\n)??[ \t]*\2(?=\n|\)|$)/g, (_, quote, tag, after, body = '') => {
+    if (!quote && /\$\(|\x60/.test(body)) expands = true;
+    bodies.push(body);
+    return after;
+  });
+  if (expands || /(?:^|\s)#[^\n]*["']/.test(bare) || /\x60/.test(bare.replace(/'[^']*'/g, "''"))) return false;
+  const shell = bare.replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, '""');
+  if (/<|\bxargs\b|\b(?:NODE_OPTIONS|NODE_PATH|PATH|PYTHON\w*)=/.test(shell)) return false;
+  // Output into a script, or into a file whose name is not in sight; a program that takes its text from a pipe.
+  if (/>{1,2}\s*(?:""|\$|[^\s;|&]*\.(?:mjs|cjs|js|mts|ts|py|sh|ps1)\b)/.test(shell)) return false;
+  if (/\|\s*(?:python[\d.]*|py|node)\b(?![^|;&\n]*\s-[ce]\b)/.test(shell)) return false;
+  return statements(whole).every((statement) => {
+    const parts = program(statement);
+    const { head, rest } = parts;
+    // an assignment on its own runs nothing
+    if (!head || /^\s*[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s*$/.test(statement)) return true;
+    if (/^(?:python[\d.]*|py|node)$/i.test(head)) return offlineProgram(parts, { whole, bodies, read, cwd });
+    if (head === 'export') return /^export\s+MSYS_NO_PATHCONV=1\s*$/.test(rest.trim());
+    if (!TEXT_TOOL.test(head)) return false;
+    if (head === 'sed') return !/\s-[a-zA-Z]*i|--in-place/.test(rest);
+    if (head === 'git') return GIT_READS.test(/^git(?:\s+-C\s+(?:"[^"]*"|\S+))?\s+([\w-]+)/.exec(rest)?.[1] ?? '');
+    return true;
+  });
+}
+
 /** @returns {string | null} the reason when the call must be blocked, otherwise null */
 const linkedRefusal = (linked) => `${linked.replace(/\\/g, '/')} is a link to the shared packages; an install, prune, recursive delete or worktree remove here empties them for every worktree. Remove the link first with: cmd /c rmdir <tree>\\node_modules`;
 
@@ -773,8 +852,9 @@ function rules(toolName, toolInput, ctx) {
   const dir = basename(fullDir);
   const inside = inProject(fullDir, cfg);
 
-  if (attempt(step('video', () => fetchesVideoHost(cmd)), false)) return 'this video site may be read only through its official interface; use the official API.';
-  const asBrowser = attempt(step('browser', () => fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript })), false);
+  const textOnly = () => t === 'Bash' && sendsNothing(cmd, { cwd: ctx.cwd ?? fullDir, read: ctx.readScript });
+  if (attempt(step('video', () => fetchesVideoHost(cmd) && !textOnly()), false)) return 'this video site may be read only through its official interface; use the official API.';
+  const asBrowser = attempt(step('browser', () => fetchesAsBrowser(cmd, { ownHosts: cfg.ownHosts, cwd: ctx.cwd ?? fullDir, read: ctx.readScript }) && !textOnly()), false);
   if (asBrowser) return "a request to a site that is not ours may not pretend to be a browser; use the user agent data-research-bot/1.0, and if the site refuses that, record the refusal and use another source.";
   if (attempt(step('wiki', () => cfg.blockWikiRawUrl && wikiRawUrl(cmd)), false)) return 'use api.php or /wiki/ HTML: index.php action=raw/action=render on wikipedia.org is not allowed.';
 

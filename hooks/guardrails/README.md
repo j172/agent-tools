@@ -11,3 +11,5 @@ Config adds: protected branches and which worktree folder names may push or merg
 Install: copy `guardrails.mjs` into the project (pinned, never edited in the copy), add the config, and register it in `.claude/settings.json` for PreToolUse (Bash, PowerShell, Read, Grep, Edit, Write, MultiEdit, NotebookEdit) and Stop. Test: `node --test hooks/guardrails/guardrails.test.mjs`.
 
 It fails closed and only ever adds blocks: unreadable input or an internal error refuses the call ("the guard had an internal error, stop and tell SA"); a missing or broken config brings the strictest project rules (no push to main or master, no merge, no edit of a tracked test) on the whole project folder. A hook that cannot start or runs into its timeout cannot refuse.
+
+Text that sends no request is not refused by these two fetch rules (Bash only): every program in the command is a text tool, or a node or python program (in place, in a here-document, or a readable script file) that loads no module able to reach the network or start a process. Anything that cannot be shown to be so stays refused.
