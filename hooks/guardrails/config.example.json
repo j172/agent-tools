@@ -13,5 +13,6 @@
     { "dirPattern": "^worker3", "blockedPorts": [3300], "message": "worker3 servers use ports 3381-3389 only." }
   ],
   "blockWikiRawUrl": false,
-  "stopGate": true
+  "stopGate": true,
+  "ownHosts": ["example.com"]
 }
