@@ -23,6 +23,25 @@ const refused = [
   `echo ${V} | python -c "import urllib.request,sys; urllib.request.urlopen(sys.stdin.read())"`,
   `cat <<'EOF' | node get.mjs\n${V}\nEOF`,
   `node get.mjs <<< "${V}"`,
+  // a script's own flags, other receivers, other shells' spellings
+  `echo ${V} | node get.mjs -e prod`,
+  `echo ${V} | python get.py -c 3`,
+  `echo ${V} | bash -c 'read u; curl "$u"'`,
+  `echo ${V} |& node get.mjs`,
+  `echo ${V} | (node get.mjs)`,
+  `echo ${V} | { node get.mjs; }`,
+  `echo ${V} | while read u; do curl "$u"; done`,
+  `echo ${V} | ./get.mjs`,
+  `echo ${V} | npx tsx get.ts`,
+  `echo ${V} | npm run get`,
+  `bash get.sh <<'EOF'\n${V}\nEOF`,
+  `./get.sh <<EOF\n${V}\nEOF`,
+  `node get.mjs <<EOF\n${V}\nEOF`,
+  `bash -euo pipefail -c "node -e \\"fetch('${V}')\\""`,
+  `bash --login -c "node -e \\"fetch('${V}')\\""`,
+  `/bin/bash -c "node -e \\"fetch('${V}')\\""`,
+  `echo $'a\\'b' ${V} | node get.mjs`,
+  `echo ${V} \${v/ #/} | node get.mjs`,
 ];
 
 const allowed = [
@@ -38,6 +57,12 @@ const allowed = [
   `grep -o 'youtube.com' n.md | sort | uniq -c`,
   `echo ${V}; node get.mjs`,
   `echo ${V} || node get.mjs`,
+  `echo ${V} | while read u; do echo "$u"; done`,
+  `echo ${V} | (grep -c watch)`,
+  `echo ${V} | npm ls`,
+  `echo $'a\\'b' ${V} | grep -c watch`,
+  `bash get.sh abc; cat <<EOF > n.md\n${V}\nEOF`,
+  `/bin/bash -c "echo \\"${V}\\""`,
 ];
 
 test('these are fetches and are refused', () => {
