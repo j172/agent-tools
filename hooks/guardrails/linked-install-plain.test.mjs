@@ -19,6 +19,11 @@ test('other lines are also read the plain way', () => {
     assert.ok(linkedInstall(c, L), c);
 });
 
+test('PowerShell lines with typographic quotes are read the plain way', () => {
+  for (const c of ["echo 'a\u2019; npm ci; echo \u2018b'", 'Write-Output "a\u201D; npm ci; Write-Output \u201Cb"'])
+    assert.ok(linkedInstall(c, L, 'PowerShell'), c);
+});
+
 test('search patterns, echo and commit messages stay data', () => {
   for (const c of [
     'echo "a; npm ci"', "echo '$(npm ci)'", 'grep -E "npm (ci|install)" docs', 'rg "a; npm ci" docs',
