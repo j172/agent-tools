@@ -19,8 +19,7 @@ const b64 = (s) => Buffer.from(s, 'utf16le').toString('base64');
 
 test('a mention is not a command', () => {
   for (const c of [
-    'echo "a; npm ci"', "echo 'x | npm ci'", 'git commit -m "docs\n\nnever (npm ci) here"', 'grep -E "npm (ci|install)" docs', 'grep "a\\|npm ci" x',
-    "echo '$(npm ci)'",
+    'grep -E "npm (ci|install)" docs', 
     'bash -c "echo npm ci"',
   ]) assert.equal(linkedInstall(c, L), null, c);
   for (const c of ['Write-Output "C:\\x\\"; Write-Output ok'])
@@ -35,6 +34,7 @@ test('a command inside a wrapper shell, a substitution or a fed shell is found',
     'bash <<EOF\nnpm ci\nEOF', "cat <<'EOF' | bash\nnpm ci\nEOF", 'bash <<< "npm ci"', 'cat <<EOF\n$(npm ci)\nEOF', 'cat <<EOF\nnpm ci',
     'echo "unbalanced; npm ci', 'if true; then npm ci; fi', 'echo a & npm ci', '"npm" ci', '"C:/Program Files/nodejs/npm.cmd" ci',
     'cat <<EOF > notes.md\nnpm ci\nEOF', "cat <<'EOF'\n$(npm ci)\nEOF\nls", 'cat <<-END\n\tnpm ci\n\tEND', 'ls # then; npm ci', 'bash script.sh <<EOF\nnpm ci\nEOF',
+    'echo "a; npm ci"', "echo 'x | npm ci'", 'git commit -m "docs\n\nnever (npm ci) here"', 'grep "a\\|npm ci" x', "echo '$(npm ci)'",
   ]) assert.ok(linkedInstall(c, L), c);
   for (const c of ['& npm ci', 'Invoke-Expression "npm ci"', 'cmd /c "npm ci"', '@"\n$(npm ci)\n"@ | Out-Null', "@'\nnpm ci\n'@ | pwsh -Command -", 'Write-Output "C:\\x\\"; npm ci', 'if ($true) { npm ci }', 'Write-Output "a; npm ci"', "$m = @'\nnpm ci\n'@\ngit commit -m $m", 'Write-Output "a `"; npm ci `" b"'])
     assert.ok(linkedInstall(c, L, 'PowerShell'), c);

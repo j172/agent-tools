@@ -28,11 +28,12 @@ test('a PowerShell line with a non-ASCII space is not exempted', () => {
   for (const space of ['\u00A0', '\u0085']) assert.ok(linkedInstall(`Write-Output${space}"a; npm ci"`, L, 'PowerShell'));
 });
 
-test('search patterns, echo and commit messages stay data', () => {
+test('text that only mentions an install: allowed only when the earlier check allows it too', () => {
+  assert.equal(linkedInstall('grep -E "npm (ci|install)" docs', L), null);
   for (const c of [
-    'echo "a; npm ci"', "echo '$(npm ci)'", 'grep -E "npm (ci|install)" docs', 'rg "a; npm ci" docs',
+    'echo "a; npm ci"', "echo '$(npm ci)'", 'rg "a; npm ci" docs',
     'git commit -m "docs\n\nnever (npm ci) here"', 'git -C x commit -m "a; npm ci"',
-  ]) assert.equal(linkedInstall(c, L), null, c);
+  ]) assert.ok(linkedInstall(c, L), c);
   // PowerShell has no exemption
   for (const c of ['Write-Output "a; npm ci"', "$m = @'\nnpm ci\n'@\ngit commit -m $m"])
     assert.ok(linkedInstall(c, L, 'PowerShell'), c);
