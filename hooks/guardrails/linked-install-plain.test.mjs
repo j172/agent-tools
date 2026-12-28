@@ -33,6 +33,7 @@ test('search patterns, echo and commit messages stay data', () => {
     'echo "a; npm ci"', "echo '$(npm ci)'", 'grep -E "npm (ci|install)" docs', 'rg "a; npm ci" docs',
     'git commit -m "docs\n\nnever (npm ci) here"', 'git -C x commit -m "a; npm ci"',
   ]) assert.equal(linkedInstall(c, L), null, c);
+  // PowerShell has no exemption
   for (const c of ['Write-Output "a; npm ci"', "$m = @'\nnpm ci\n'@\ngit commit -m $m"])
-    assert.equal(linkedInstall(c, L, 'PowerShell'), null, c);
+    assert.ok(linkedInstall(c, L, 'PowerShell'), c);
 });
