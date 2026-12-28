@@ -2,10 +2,16 @@ import { d1Db } from './db.ts';
 import { identify, parseTokens, type TokenTable } from './auth.ts';
 import { handleRpc } from './mcp.ts';
 import { postIncident, postHeartbeat, purgeOld, type Fail } from './core.ts';
+import { runPageWatch, telegramTell } from './pagewatch.ts';
 
 interface Env {
   DB: Parameters<typeof d1Db>[0];
   TOKENS?: string;
+  /** "on" = the hourly page watch runs; anything else: off. */
+  PAGE_WATCH?: string;
+  /** For the page watch's one message to the owner; without both, only the incident is written. */
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -54,6 +60,19 @@ export async function handle(request: Request, env: Env, now = new Date()): Prom
 export default {
   fetch: (request: Request, env: Env) => handle(request, env),
   async scheduled(_event: unknown, env: Env) {
-    await purgeOld(d1Db(env.DB), new Date());
+    await scheduled(env, new Date());
   },
 };
+
+/** The purge stays once a day (19:xx UTC) when the cron is hourly for the page watch; off, nothing is different. */
+export async function scheduled(env: Env, now: Date, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const watching = env.PAGE_WATCH === 'on';
+  try {
+    if (!watching || now.getUTCHours() === 19) await purgeOld(d1Db(env.DB), now);
+  } finally {
+    if (watching) {
+      // its own catch: a fault here can never fail the purge or an incident report
+      await runPageWatch({ db: d1Db(env.DB), fetch: fetchImpl, now, tell: telegramTell(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, fetchImpl), log: (line) => console.log(line) }).catch(() => console.log('[page-watch] round failed'));
+    }
+  }
+}
