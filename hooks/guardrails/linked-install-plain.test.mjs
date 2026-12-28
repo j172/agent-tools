@@ -25,7 +25,7 @@ test('PowerShell lines with typographic quotes are read the plain way', () => {
 });
 
 test('a PowerShell line with a non-ASCII space is not exempted', () => {
-  assert.ok(linkedInstall('Write-Output\u00A0"a; npm ci"', L, 'PowerShell'));
+  for (const space of ['\u00A0', '\u0085']) assert.ok(linkedInstall(`Write-Output${space}"a; npm ci"`, L, 'PowerShell'));
 });
 
 test('search patterns, echo and commit messages stay data', () => {
