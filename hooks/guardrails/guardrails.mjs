@@ -286,8 +286,8 @@ export function linkedInstall(command, cwd, shell = 'Bash') {
 
 /** True when the line only carries text: search patterns, echo and commit messages, with no pipe, substitution or redirect. */
 function plainText(src, ps) {
-  // PowerShell takes typographic quotes as quotes; a line that holds one is never exempted.
-  if (ps && /[\u2018-\u201E]/.test(src)) return false;
+  // PowerShell reads more characters as quotes and spaces than this parser does; such a line is never exempted.
+  if (ps && /[\u2018-\u201E]|[^\S \t\r\n]/.test(src)) return false;
   let parsed;
   try { parsed = parseShell(src, ps); } catch { return false; }
   return parsed.ok && parsed.simple && parsed.segments.every(({ words: w, subs }) => {
