@@ -8,7 +8,7 @@ export interface Page {
   url: string;
   name: string;
 }
-/** The list of pages: one line each. Before adding a line, pass the host check on the PC, and check the page has the same list markup. */
+/** The list of pages: one line each. A page to be added must have the same list markup. */
 export const PAGES: readonly Page[] = [{ url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息' }];
 
 export const UA = 'data-research-bot/1.0';
