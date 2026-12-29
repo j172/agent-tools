@@ -16,7 +16,6 @@ export interface Page {
 }
 /** The list of pages: one line each. A new list markup needs its own reader in LISTS. every: send all new entries, not only release ones. */
 export const PAGES: readonly Page[] = [
-  { url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息', site: 'mall' },
   { url: 'https://anime-dandadan.com/news/', name: 'ダンダダン 官方消息', site: 'mall', list: 'dandadan', every: true },
   { url: 'https://wecker-shibuya-nexus.com/news/', name: '時空警察ヴェッカー シブヤネクサス 官方消息', site: 'mall', list: 'wecker', every: true },
 ];

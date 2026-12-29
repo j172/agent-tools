@@ -47,5 +47,6 @@ test('every new entry is sent once; the first reading only records', async () =>
 });
 
 test('the list of pages: the two new ones send every entry, one request each a round', () => {
+  assert.equal(PAGES.length, 2);
   assert.deepEqual(PAGES.filter((p) => p.every).map((p) => [new URL(p.url).hostname, p.list]), [['anime-dandadan.com', 'dandadan'], ['wecker-shibuya-nexus.com', 'wecker']]);
 });
