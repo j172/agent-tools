@@ -10,9 +10,16 @@ export interface Page {
   name: string;
   /** The site that owns the page: its incidents are written for that site. */
   site: Site;
+  /** Which list markup the page has; default kimetsu. */
+  list?: keyof typeof LISTS;
+  every?: boolean;
 }
-/** The list of pages: one line each. A page to be added must have the same list markup. */
-export const PAGES: readonly Page[] = [{ url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息', site: 'mall' }];
+/** The list of pages: one line each. A new list markup needs its own reader in LISTS. every: send all new entries, not only release ones. */
+export const PAGES: readonly Page[] = [
+  { url: 'https://kimetsu.com/anime/mugenjyohen_movie/news/', name: '鬼滅之刃 無限城篇 官方消息', site: 'mall' },
+  { url: 'https://anime-dandadan.com/news/', name: 'ダンダダン 官方消息', site: 'mall', list: 'dandadan', every: true },
+  { url: 'https://wecker-shibuya-nexus.com/news/', name: '時空警察ヴェッカー シブヤネクサス 官方消息', site: 'mall', list: 'wecker', every: true },
+];
 
 export const UA = 'data-research-bot/1.0';
 const TIMEOUT_MS = 20_000;
@@ -42,23 +49,52 @@ const text = (html: string): string =>
     .trim();
 const field = (item: string, cls: string): string => text(new RegExp(`class="${cls}"[^>]*>([\\s\\S]*?)</`).exec(item)?.[1] ?? '');
 
-const listItems = (html: string): string[] => html.split(/<li\b[^>]*class="p-news__list-item"/).slice(1);
+/** One list markup: how the page is cut into items, and what one item says (date as YYYY.M.D, '' when it cannot be read). */
+interface List {
+  items: (html: string) => string[];
+  read: (item: string) => { date: string; title: string; href: string | undefined };
+}
+const hrefOf = (html: string): string | undefined => /href="([^"]*)"/.exec(html)?.[1];
+const dayOf = (m: RegExpExecArray | null): string => (m ? `${m[1]}.${m[2]}.${m[3]}` : '');
+export const LISTS: Record<'kimetsu' | 'dandadan' | 'wecker', List> = {
+  kimetsu: {
+    items: (html) => html.split(/<li\b[^>]*class="p-news__list-item"/).slice(1),
+    read: (raw) => {
+      const item = raw.split('</li>')[0]!;
+      const year = field(item, 'p-in_year');
+      const day = field(item, 'p-in_date');
+      const date = /^\d{4}$/.test(year) && /^\d{1,2}\.\d{1,2}$/.test(day) ? `${year}.${day}` : '';
+      return { date, title: field(item, 'p-in_text'), href: hrefOf(item) };
+    },
+  },
+  dandadan: {
+    items: (html) => html.split(/<a\b(?=[^>]*class="linkwrap")/).slice(1),
+    read: (raw) => {
+      const item = raw.split('</li>')[0]!;
+      return { date: dayOf(/<time\b[^>]*datetime="(\d{4})-(\d{2})-(\d{2})"/.exec(item)), title: field(item, 'postttl'), href: hrefOf(item) };
+    },
+  },
+  wecker: {
+    items: (html) => html.split(/<div\b[^>]*class="vk_post /).slice(1),
+    read: (item) => {
+      const heading = /class="vk_post_title[^"]*">([\s\S]*?)<\/h\d>/.exec(item)?.[1] ?? '';
+      return { date: dayOf(/class="vk_post_date[^"]*">\s*(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(item)), title: text(heading), href: hrefOf(heading) };
+    },
+  },
+};
+
 /** How many items the list has, readable or not. */
-export const itemCount = (html: string): number => listItems(html).length;
+export const itemCount = (html: string, list: keyof typeof LISTS = 'kimetsu'): number => LISTS[list].items(html).length;
 
 /** The readable entries of the news list; null when none can be read (no list, empty, or a changed layout). */
-export function parseEntries(html: string, pageUrl: string): Entry[] | null {
+export function parseEntries(html: string, pageUrl: string, list: keyof typeof LISTS = 'kimetsu'): Entry[] | null {
   const out: Entry[] = [];
-  for (const raw of listItems(html)) {
-    const item = raw.split('</li>')[0]!;
-    const year = field(item, 'p-in_year');
-    const day = field(item, 'p-in_date');
-    const title = field(item, 'p-in_text');
-    const href = /href="([^"]*)"/.exec(item)?.[1];
-    if (!/^\d{4}$/.test(year) || !/^\d{1,2}\.\d{1,2}$/.test(day) || !title) continue;
+  for (const raw of LISTS[list].items(html)) {
+    const { date, title, href } = LISTS[list].read(raw);
+    if (!date || !title) continue;
     // an entry with a date and a title counts even when its link is odd: the list's own address is sent then
     const link = href && URL.canParse(href, pageUrl) ? new URL(href, pageUrl) : null;
-    out.push({ date: `${year}.${day}`, title, link: link?.protocol === 'https:' ? link.href : pageUrl });
+    out.push({ date, title, link: link?.protocol === 'https:' ? link.href : pageUrl });
   }
   return out.length ? out : null;
 }
@@ -129,7 +165,7 @@ const refused = (d: Deps, page: Page, state: State) => alertOnce(d, page, state,
 async function writeEntries(d: Deps, page: Page, state: State): Promise<void> {
   const left: Entry[] = [];
   for (const e of state.unwritten ?? []) {
-    const written = await report(d, page, `pagewatch:new:${hash(page.url)}:${hash(keyOf(e))}`, 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
+    const written = await report(d, page, `pagewatch:new:${hash(page.url)}:${hash(keyOf(e))}`, page.every ? 'normal' : 'urgent', `PAGE-WATCH new: ${e.date} ${e.title} ${e.link}`, `PAGE-WATCH new matching entry dated ${e.date} (page ${hash(page.url)})`);
     if (!written) left.push(e);
   }
   state.unwritten = left;
@@ -157,19 +193,21 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
     return;
   }
   state.fails = 0;
-  const entries = parseEntries(html, page.url);
+  const entries = parseEntries(html, page.url, page.list);
   if (!entries) {
     await alertOnce(d, page, state, 'layout', 'the list is empty or its layout changed');
     return;
   }
   // readable again: a later fault is news again
-  const partial = entries.length < itemCount(html);
+  const partial = entries.length < itemCount(html, page.list);
   state.alerted = (state.alerted ?? []).filter((k) => k === 'refused' || (partial && k === 'partial'));
   if (partial) await alertOnce(d, page, state, 'partial', 'some items of the list cannot be read');
+  // a page that sends every entry only records what it holds on the first reading
+  const first = !!page.every && !state.seen.length;
   for (const e of entries) {
     const key = keyOf(e);
     if (state.seen.includes(key)) continue;
-    if (matches(e.title)) {
+    if (!first && (page.every || matches(e.title))) {
       state.pending.push(e);
       state.unwritten = [...(state.unwritten ?? []), e];
     }
