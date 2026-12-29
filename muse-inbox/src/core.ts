@@ -75,7 +75,7 @@ export async function postTask(db: Db, who: Identity, a: PostArgs, now: Date): P
   if (new TextEncoder().encode(json).length > cap) return fail('payload_too_large', `max ${cap} bytes`);
   const bad = spec.validate?.(payload, now);
   if (bad) return fail('bad_payload', bad);
-  if (looksLikeSecret(json)) return fail('no_secrets_in_tasks', 'payload looks like it contains a credential; remove it');
+  if (looksLikeSecret(spec.scanView ? JSON.stringify(spec.scanView(payload)) : json)) return fail('no_secrets_in_tasks', 'payload looks like it contains a credential; remove it');
 
   let key: string | null = null;
   if (a.key !== undefined && a.key !== null) {
@@ -120,7 +120,7 @@ export async function expireStale(db: Db, now: Date): Promise<number> {
   const any = new Date(now.getTime() - STALE_PENDING_DAYS * 86400000).toISOString();
   const stuck = new Date(now.getTime() - 86400000).toISOString();
   const a = await db.run(
-    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report','stock_update') AND created_at < ?) OR created_at < ?)",
+    "UPDATE tasks SET status = 'failed', result = 'expired unclaimed', completed_at = ? WHERE status = 'pending' AND ((kind IN ('note','report','stock_update','product_new','product_text','product_images') AND created_at < ?) OR created_at < ?)",
     [nowIso, note, any],
   );
   // A claimed task whose lease ran out a day ago and was never picked up again (e.g. nobody polls any more) is closed too.
@@ -128,8 +128,19 @@ export async function expireStale(db: Db, now: Date): Promise<number> {
   return a.changes + b.changes;
 }
 
-/** Take the oldest eligible task addressed to the caller (pending, or claimed with an expired lease). Each identity claims only its own mail (claude: muse's notes/reports). */
-export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: number): Promise<Ok<{ task: (ReturnType<typeof view> & { allowed_actions: string }) | null }> | Fail> {
+/** Every kind some sender may address to `who`: what a claim filter may name. */
+function kindsTo(who: Identity): string[] {
+  return (['claude', 'muse'] as const).flatMap((from) => Object.entries(kindsFor(from)).filter(([, s]) => (s.to ?? otherParty(from)) === who).map(([k]) => k));
+}
+
+/**
+ * Take the oldest eligible task addressed to the caller (pending, or claimed with an expired lease). Each identity claims only its own mail (claude: muse's notes/reports).
+ * `kind` limits the claim to one kind, so a consumer of one kind is not stopped by an older task of another. A kind that cannot
+ * reach the caller is refused: it never falls back to an unfiltered claim.
+ */
+export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: number, kind?: unknown): Promise<Ok<{ task: (ReturnType<typeof view> & { allowed_actions: string }) | null }> | Fail> {
+  if (kind !== undefined && (typeof kind !== 'string' || !kindsTo(who).includes(kind))) return fail('bad_kind', `kinds addressed to ${who}: ${kindsTo(who).join(', ')}`);
+  const only = kind === undefined ? [] : [kind];
   const nowIso = now.toISOString();
   // fill_stop is server-enforced to ONE attempt: when its lease expires it is failed, never re-issued (it may already have partly run).
   await db.run(
@@ -145,8 +156,8 @@ export async function claimTask(db: Db, who: Identity, now: Date, leaseSeconds: 
   const r = await db.all<TaskRow>(
     `UPDATE tasks SET status = 'claimed', claimed_at = ?, lease_until = ?, attempts = attempts + 1
      WHERE id = (SELECT id FROM tasks WHERE to_id = ? AND (status = 'pending' OR (status = 'claimed' AND lease_until <= ?))
-                 AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1) RETURNING *`,
-    [nowIso, leaseUntil, who, nowIso, nowIso],
+                 AND (not_before IS NULL OR not_before <= ?)${only.length ? ' AND kind = ?' : ''} ORDER BY id LIMIT 1) RETURNING *`,
+    [nowIso, leaseUntil, who, nowIso, nowIso, ...only],
   );
   if (!r[0]) return { ok: true, task: null };
   const spec = kindsFor(r[0].from_id as Identity)[r[0].kind];
