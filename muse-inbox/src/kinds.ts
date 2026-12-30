@@ -1,6 +1,7 @@
 // The server-side kind whitelist. Default deny: a kind that is not listed for the sender is rejected before anything is stored.
 // Adding a kind is a code change with a test, never a runtime setting.
 
+import { PRODUCT_MAX_BYTES, productScanView, validateProducts, type ProductKind } from './products.ts';
 import { STOCK_UPDATE_MAX_BYTES, validateStockUpdate } from './stockUpdate.ts';
 
 export type Identity = 'claude' | 'muse' | 'mall';
@@ -16,6 +17,8 @@ export interface KindSpec {
   maxBytes?: number;
   /** Extra payload check; returns an error text or null. */
   validate?: (payload: Record<string, unknown>, now: Date) => string | null;
+  /** What the credential scan reads instead of the payload, to leave out values that `validate` has already checked strictly. */
+  scanView?: (payload: Record<string, unknown>) => Record<string, unknown>;
 }
 
 const TEMPLATE = ['goal', 'site_account', 'forbidden', 'success_criteria', 'context'];
@@ -37,11 +40,16 @@ export const CLAUDE_KINDS: Record<string, KindSpec> = {
   },
 };
 
-/** Kinds the muse token may post: note/report to claude, stock_update to mall. */
+const product = (kind: ProductKind): KindSpec => ({ allowed: '', required: [], to: 'mall', maxBytes: PRODUCT_MAX_BYTES, validate: validateProducts(kind), scanView: productScanView });
+
+/** Kinds the muse token may post: note/report to claude; stock_update and the three product kinds to mall. */
 export const MUSE_KINDS: Record<string, KindSpec> = {
   note: { allowed: '', required: [] },
   report: { allowed: '', required: [] },
   stock_update: { allowed: '', required: [], to: 'mall', maxBytes: STOCK_UPDATE_MAX_BYTES, validate: validateStockUpdate },
+  product_new: product('product_new'),
+  product_text: product('product_text'),
+  product_images: product('product_images'),
 };
 
 /** The mall identity only claims and completes mail addressed to it; it posts nothing. */
