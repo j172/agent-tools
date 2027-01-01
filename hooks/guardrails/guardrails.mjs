@@ -92,8 +92,12 @@ export function wikiRawUrl(text) {
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const TEST_FILE = /(?:^|\/)tests\/[^/]+\.test\.(?:ts|mts|cts|js|mjs|cjs)$/;
+/** Asked in the file's own checkout: the edited file may be in another worktree than the session's. */
 function gitTracked(file, cwd) {
-  const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd, stdio: 'ignore', timeout: 5000 });
+  const abs = resolve(cwd, file);
+  let dir = dirname(abs); // the nearest folder that exists: a new file's folder may not yet
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', norm(abs.slice(dir.length).replace(/^[\\/]+/, ''))], { cwd: dir, stdio: 'ignore', timeout: 5000 });
   if (r.error || r.status === null) throw new Error('git did not answer');
   return r.status === 0;
 }
