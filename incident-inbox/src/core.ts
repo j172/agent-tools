@@ -96,6 +96,8 @@ export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: 
   if (a.recovered !== undefined && typeof a.recovered !== 'boolean') return fail('bad_recovered', 'recovered must be true or false');
   const seen = Date.parse(a.lastSeen) > now.getTime() + MAX_AHEAD_MS ? now.toISOString() : a.lastSeen;
   const row0 = existing[0];
+  // an id names one thing: a find may not take over an incident's row, nor the reverse
+  if (row0 && isFind(row0.kind) !== find) return fail('bad_kind', 'this id belongs to the other class (find or incident)');
   // what the ticket is after another report won the race
   const current = async () => {
     const [r] = await db.all<IncidentRow>('SELECT * FROM incidents WHERE id = ?', [row0.id]);

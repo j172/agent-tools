@@ -43,6 +43,19 @@ test('a full set of finds does not keep an incident out', async () => {
   assert.equal((await postIncident(db, 'mall', { ...GOOD, site: 'mall' }, T0)).ok, true);
 });
 
+test('an id cannot move between finds and incidents', async () => {
+  const db = await findDb();
+  const incident = { ...GOOD, site: 'mall', severity: 'normal' };
+  await postIncident(db, 'mall', incident, T0);
+  await postIncident(db, 'mall', find, T0);
+  for (const other of [{ ...find, id: incident.id }, { ...incident, id: find.id, severity: 'urgent' }, { ...incident, id: find.id, recovered: true }]) {
+    const r = await postIncident(db, 'mall', other, T0);
+    assert.equal(r.ok === false && r.error, 'bad_kind');
+  }
+  const [one] = await db.all<{ kind: string; severity: string; summary: string; status: string }>('SELECT * FROM incidents WHERE ext_id = ?', [find.id]);
+  assert.deepEqual([one.kind, one.severity, one.summary, one.status], ['news-find', 'normal', find.summary, 'open']);
+});
+
 test('night hours do not count toward the 3 hours', () => {
   assert.equal(daytimeWaited(+tw('2027-01-02T23:00:00'), +tw('2027-01-03T08:00:00')), 3 * 3600_000);
   assert.equal(daytimeWaited(+tw('2027-01-03T01:00:00'), +tw('2027-01-03T06:00:00')), 0);
