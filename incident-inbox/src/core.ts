@@ -1,7 +1,13 @@
 import type { Db } from './db.ts';
 import type { Identity, Site } from './auth.ts';
 
-export const KINDS = ['sitedown', 'stale', 'sync', 'backup', 'deploy', 'heartbeat_missed'] as const;
+/** Things a watcher found that a team member should look at. Not incidents: never urgent, and left out of the incident list. */
+export const FIND_KINDS = ['news-find', 'event-find'] as const;
+export const KINDS = ['sitedown', 'stale', 'sync', 'backup', 'deploy', 'heartbeat_missed', ...FIND_KINDS] as const;
+const isFind = (kind: unknown): boolean => (FIND_KINDS as readonly unknown[]).includes(kind);
+const FIND_SQL = `(${FIND_KINDS.map((k) => `'${k}'`).join(',')})`;
+export const MAX_SOURCE = 1000;
+export const UNCLAIMED_MS = 3 * 3600_000;
 export const SEVERITIES = ['urgent', 'normal'] as const;
 export const MAX_OPEN_PER_SITE = 200;
 export const RETENTION_DAYS = 30;
@@ -16,6 +22,8 @@ export interface IncidentRow {
   id: number; site: Site; ext_id: string; kind: string; severity: string; consecutive: number;
   first_failed_at: string; last_seen: string; summary: string; status: 'open' | 'claimed' | 'resolved';
   claimed_by: string | null; claimed_at: string | null; resolved_at: string | null; resolution: string | null; created_at: string;
+  /** Finds only (migration 0003). */
+  source?: string | null;
 }
 
 export function view(r: IncidentRow) {
@@ -23,6 +31,7 @@ export function view(r: IncidentRow) {
     id: r.id, site: r.site, ext_id: r.ext_id, kind: r.kind, severity: r.severity, consecutive: r.consecutive,
     firstFailedAt: r.first_failed_at, lastSeen: r.last_seen, summary: r.summary, status: r.status,
     claimedBy: r.claimed_by, claimedAt: r.claimed_at, resolvedAt: r.resolved_at, resolution: r.resolution, createdAt: r.created_at,
+    ...(isFind(r.kind) ? { source: r.source ?? null } : {}),
   };
 }
 
@@ -44,6 +53,18 @@ export interface IncidentArgs {
   firstFailedAt?: unknown; lastSeen?: unknown; summary?: unknown;
   /** true = the sender says the fault is gone: closes its own ticket. */
   recovered?: unknown;
+  /** Finds only: the address the find was read at. */
+  source?: unknown;
+}
+
+function isPlainAddress(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > MAX_SOURCE || /(token|key|password|secret)=/i.test(v)) return false;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && !u.username && !u.password;
+  } catch {
+    return false;
+  }
 }
 
 export const RECOVERED_RESOLUTION = 'recovered by sender';
@@ -67,11 +88,16 @@ export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: 
   if (!isIso(a.firstFailedAt) || !isIso(a.lastSeen)) return fail('bad_time', 'firstFailedAt and lastSeen must be ISO 8601 UTC (Z)');
   if (typeof a.summary !== 'string' || a.summary.length < 1 || a.summary.length > MAX_SUMMARY) return fail('bad_summary', `summary must be 1-${MAX_SUMMARY} chars`);
   if (looksLikeSecret(a.summary) || looksLikeSecret(a.id)) return fail('credential_like_text', 'text that looks like a credential is refused');
+  const find = isFind(a.kind);
+  if (find && a.severity !== 'normal') return fail('bad_severity', 'a find is never urgent');
+  if (find && a.source !== undefined && !isPlainAddress(a.source)) return fail('bad_source_address', 'source must be an https address without credentials');
 
   const existing = await db.all<IncidentRow>('SELECT * FROM incidents WHERE site = ? AND ext_id = ?', [site, a.id]);
   if (a.recovered !== undefined && typeof a.recovered !== 'boolean') return fail('bad_recovered', 'recovered must be true or false');
   const seen = Date.parse(a.lastSeen) > now.getTime() + MAX_AHEAD_MS ? now.toISOString() : a.lastSeen;
   const row0 = existing[0];
+  // an id names one thing: a find may not take over an incident's row, nor the reverse
+  if (row0 && isFind(row0.kind) !== find) return fail('bad_kind', 'this id belongs to the other class (find or incident)');
   // what the ticket is after another report won the race
   const current = async () => {
     const [r] = await db.all<IncidentRow>('SELECT * FROM incidents WHERE id = ?', [row0.id]);
@@ -102,13 +128,15 @@ export async function postIncident(db: Db, who: Identity, a: IncidentArgs, now: 
     }
     return posted(row0.id, true, row0.status, row0.claimed_at);
   }
-  const open = await db.all<{ n: number }>("SELECT COUNT(*) AS n FROM incidents WHERE site = ? AND status != 'resolved'", [site]);
+  // finds have their own room, so that a noisy watcher can never keep a real incident out
+  const open = await db.all<{ n: number }>(`SELECT COUNT(*) AS n FROM incidents WHERE site = ? AND status != 'resolved' AND kind ${find ? 'IN' : 'NOT IN'} ${FIND_SQL}`, [site]);
   if (Number(open[0]?.n ?? 0) >= MAX_OPEN_PER_SITE) return fail('too_many_open', `more than ${MAX_OPEN_PER_SITE} unresolved incidents for ${site}`);
   await db.run(
     'INSERT INTO incidents (site, ext_id, kind, severity, consecutive, first_failed_at, last_seen, summary, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     [site, a.id, a.kind, a.severity, a.consecutive, a.firstFailedAt, seen, a.summary, 'open', now.toISOString()],
   );
   const row = await db.all<{ id: number }>('SELECT id FROM incidents WHERE site = ? AND ext_id = ?', [site, a.id]);
+  if (find && a.source !== undefined) await db.run('UPDATE incidents SET source = ? WHERE id = ?', [a.source, row[0].id]);
   return posted(row[0].id, false, 'open', null);
 }
 
@@ -127,24 +155,39 @@ export async function postHeartbeat(db: Db, who: Identity, a: HeartbeatArgs, now
   return { ok: true, site, source: a.source };
 }
 
-export async function listIncidents(db: Db, who: Identity, status?: unknown, limit?: unknown): Promise<Ok<{ incidents: ReturnType<typeof view>[] }> | Fail> {
+/** Waiting time counted only from 06:00 to 24:00 Taipei: a find made at night is not overdue at breakfast. */
+export function daytimeWaited(from: number, to: number): number {
+  const day = 86400_000;
+  const tw = 8 * 3600_000;
+  let total = 0;
+  for (let d = Math.floor((from + tw) / day) * day - tw; d < to; d += day) total += Math.max(0, Math.min(to, d + day) - Math.max(from, d + 6 * 3600_000));
+  return total;
+}
+
+/** `which`: nothing = incidents only (as before); 'finds' = finds only; 'unclaimed_finds' = open finds no lane took in 3 daytime hours. */
+export async function listIncidents(db: Db, who: Identity, status?: unknown, limit?: unknown, which?: unknown, now: Date = new Date()): Promise<Ok<{ incidents: ReturnType<typeof view>[] }> | Fail> {
   if (status !== undefined && status !== 'open' && status !== 'claimed' && status !== 'resolved') return fail('bad_status');
+  if (which !== undefined && which !== 'finds' && which !== 'unclaimed_finds') return fail('bad_which');
   const n = Math.min(Math.max(Number.isInteger(limit) ? (limit as number) : 50, 1), 200);
   // Claimers see their own site; the routine sees both (read only); senders see nothing here.
   const site = claimerSite(who);
   if (!site && who !== 'routine') return fail('forbidden', `${who} may not list incidents`);
-  const where: string[] = []; const params: unknown[] = [];
+  const where: string[] = [`kind ${which ? 'IN' : 'NOT IN'} ${FIND_SQL}`]; const params: unknown[] = [];
   if (site) { where.push('site = ?'); params.push(site); }
-  if (status) { where.push('status = ?'); params.push(status); }
-  const rows = await db.all<IncidentRow>(`SELECT * FROM incidents ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY (severity = 'urgent') DESC, id LIMIT ?`, [...params, n]);
-  return { ok: true, incidents: rows.map(view) };
+  if (which === 'unclaimed_finds') where.push("status = 'open'");
+  else if (status) { where.push('status = ?'); params.push(status); }
+  const rows = await db.all<IncidentRow>(`SELECT * FROM incidents WHERE ${where.join(' AND ')} ORDER BY (severity = 'urgent') DESC, id LIMIT ?`, [...params, which === 'unclaimed_finds' ? 200 : n]);
+  const due = which === 'unclaimed_finds' ? rows.filter((r) => daytimeWaited(Date.parse(r.created_at), now.getTime()) >= UNCLAIMED_MS).slice(0, n) : rows;
+  return { ok: true, incidents: due.map(view) };
 }
 
-export async function claimIncident(db: Db, who: Identity, id: unknown, now: Date): Promise<Ok<{ incident: ReturnType<typeof view> }> | Fail> {
+export async function claimIncident(db: Db, who: Identity, id: unknown, now: Date, lane?: unknown): Promise<Ok<{ incident: ReturnType<typeof view> }> | Fail> {
   const site = claimerSite(who);
   if (!site) return fail('forbidden', `${who} may not claim incidents`);
   if (!Number.isInteger(id)) return fail('bad_id');
-  const r = await db.run("UPDATE incidents SET status = 'claimed', claimed_by = ?, claimed_at = ? WHERE id = ? AND site = ? AND status = 'open'", [who, now.toISOString(), id, site]);
+  if (lane !== undefined && (typeof lane !== 'string' || !/^[A-Za-z0-9-]{1,20}$/.test(lane))) return fail('bad_lane');
+  // the lane is recorded on finds only; an incident keeps the claimer's identity, as before
+  const r = await db.run(`UPDATE incidents SET status = 'claimed', claimed_by = CASE WHEN ? IS NOT NULL AND kind IN ${FIND_SQL} THEN ? ELSE ? END, claimed_at = ? WHERE id = ? AND site = ? AND status = 'open'`, [lane ?? null, `${who}:${lane}`, who, now.toISOString(), id, site]);
   const row = await db.all<IncidentRow>('SELECT * FROM incidents WHERE id = ? AND site = ?', [id, site]);
   if (!row.length) return fail('not_found');
   if (r.changes === 0) return fail('not_open', `status is ${row[0].status}`);

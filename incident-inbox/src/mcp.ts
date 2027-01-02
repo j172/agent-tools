@@ -6,8 +6,8 @@ import { claimIncident, listIncidents, resolveIncident } from './core.ts';
 const PROTOCOL = '2025-03-26';
 
 const TOOLS = [
-  { name: 'list_incidents', description: 'List incidents (your site; the routine sees both). Urgent first.', inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['open', 'claimed', 'resolved'] }, limit: { type: 'integer' } } } },
-  { name: 'claim_incident', description: 'Claim an open incident of your site.', inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } },
+  { name: 'list_incidents', description: 'List incidents (your site; the routine sees both). Urgent first. Watcher finds are left out unless `which` asks: finds, or unclaimed_finds (open, no lane after 3 hours counted 06:00-24:00 Taipei).', inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['open', 'claimed', 'resolved'] }, limit: { type: 'integer' }, which: { type: 'string', enum: ['finds', 'unclaimed_finds'] } } } },
+  { name: 'claim_incident', description: 'Claim an open incident of your site. For a watcher find, `lane` names who takes it.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, lane: { type: 'string' } }, required: ['id'] } },
   { name: 'resolve_incident', description: 'Resolve an incident of your site with a short note. A second call is a no-op.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, resolution: { type: 'string' } }, required: ['id'] } },
 ];
 
@@ -31,8 +31,8 @@ export async function handleRpc(db: Db, who: Identity, rpc: Rpc, now: Date): Pro
       const name = rpc.params?.name;
       const a = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
       let r;
-      if (name === 'list_incidents') r = await listIncidents(db, who, a.status, a.limit);
-      else if (name === 'claim_incident') r = await claimIncident(db, who, a.id, now);
+      if (name === 'list_incidents') r = await listIncidents(db, who, a.status, a.limit, a.which, now);
+      else if (name === 'claim_incident') r = await claimIncident(db, who, a.id, now, a.lane);
       else if (name === 'resolve_incident') r = await resolveIncident(db, who, a.id, a.resolution, now);
       else return err(rpc.id, -32602, 'unknown tool');
       return ok(rpc.id, text(r, !r.ok));

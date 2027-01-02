@@ -7,6 +7,10 @@ Incident ticket inbox for two sites. Cloudflare Worker + D1 on the free plan, pe
 - `POST /mcp` (claimers `mallsa`, `hsa`; read-only `routine`): `list_incidents`, `claim_incident`, `resolve_incident`.
 - `GET /health` -> `ok`.
 
+## Watcher finds (`news-find`, `event-find`)
+
+Something to look at, not a fault. Posted like an incident, `severity` must be `normal`, optional `source` (https address). They are left out of `list_incidents` unless `which` is `finds` or `unclaimed_finds`, send no message, and have their own cap of open items. `claim_incident` takes `lane` for them. Before deploying: apply `migrations/0003_find_source.sql` with `--remote`. Way back: deploy the previous commit; the added column stays and is not read (open finds would then show in the incident list until resolved).
+
 Setup: `npm install`; copy `wrangler.example.jsonc` to `wrangler.local.jsonc`; `npx wrangler d1 create incident-inbox`; apply migrations with `--remote`; `npm run deploy`; set the `TOKENS` secret (`mall:<t>,health:<t>,mallsa:<t>,hsa:<t>,routine:<t>`, each token at least 24 chars, all different) with `wrangler secret put`. Never put tokens in files, chat or payloads.
 Tests: `npm test`, `npm run typecheck`.
 
