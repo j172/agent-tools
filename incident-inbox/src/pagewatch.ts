@@ -170,7 +170,8 @@ async function writeEntries(d: Deps, page: Page, state: State): Promise<void> {
   state.unwritten = left;
 }
 
-async function watch(d: Deps, page: Page, state: State): Promise<void> {
+/** true: the page gave no answer at all, long enough to be told. The round tells it, so several such pages make one line. */
+async function watch(d: Deps, page: Page, state: State): Promise<boolean | void> {
   // refused: only the alert is retried, never the page
   if (state.stopped) return refused(d, page, state);
   let status = 0;
@@ -188,7 +189,8 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
   }
   if (status !== 200) {
     state.fails = (state.fails ?? 0) + 1;
-    if (state.fails >= FAILS_BEFORE_ALERT) await alertOnce(d, page, state, 'unread', `not readable ${state.fails} times in a row (HTTP ${status || 'no answer'})`);
+    if (state.fails >= FAILS_BEFORE_ALERT && !status) return true;
+    if (state.fails >= FAILS_BEFORE_ALERT) await alertOnce(d, page, state, 'unread', `not readable ${state.fails} times in a row (HTTP ${status})`);
     return;
   }
   state.fails = 0;
@@ -215,6 +217,26 @@ async function watch(d: Deps, page: Page, state: State): Promise<void> {
   state.seen = state.seen.slice(-MAX_SEEN);
 }
 
+const noAnswer = (state: State) => `not readable ${state.fails} times in a row (HTTP no answer)`;
+
+/** One line for all pages of a site that give no answer, told once; one such page is told by itself. */
+async function tellNoAnswer(d: Deps, silent: Array<{ page: Page; state: State }>): Promise<void> {
+  for (const site of new Set(silent.map((s) => s.page.site))) {
+    const group = silent.filter((s) => s.page.site === site);
+    const [first] = group;
+    if (group.length === 1) {
+      await alertOnce(d, first!.page, first!.state, 'unread', noAnswer(first!.state));
+    } else if (group.some((s) => !s.state.alerted?.includes('noanswer'))) {
+      const ids = group.map((s) => hash(s.page.url));
+      const hosts = group.map((s) => new URL(s.page.url).hostname).join(', ');
+      const what = `PAGE-WATCH ${group.length} pages: no answer`;
+      if (!(await report(d, first!.page, `pagewatch:noanswer:${hash(ids.join(','))}`, 'normal', `${what}: ${hosts}`, `${what} (pages ${ids.join(' ')})`))) continue;
+      for (const s of group) s.state.alerted = [...new Set([...(s.state.alerted ?? []), 'noanswer'])];
+    } else continue;
+    for (const s of group) await save(d.db, s.page.url, s.state, d.now);
+  }
+}
+
 async function tellOwner(d: Deps, page: Page, state: State): Promise<void> {
   if (!d.tell) return;
   while (state.pending.length) {
@@ -233,11 +255,12 @@ async function tellOwner(d: Deps, page: Page, state: State): Promise<void> {
 /** One round over the list, one page after another. A fault on one page does not stop the next. */
 export async function runPageWatch(d: Deps, pages: readonly Page[] = PAGES): Promise<void> {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const silent: Array<{ page: Page; state: State }> = [];
   for (const [i, page] of pages.entries()) {
     try {
       if (i) await sleep(PAUSE_MS);
       const state = await load(d.db, page.url);
-      await watch(d, page, state);
+      if (await watch(d, page, state)) silent.push({ page, state });
       await writeEntries(d, page, state);
       // the state is saved before the message goes out, so an entry is never found twice
       await save(d.db, page.url, state, d.now);
@@ -248,6 +271,7 @@ export async function runPageWatch(d: Deps, pages: readonly Page[] = PAGES): Pro
       await report(d, page, `pagewatch:state:${hash(page.url)}`, 'normal', `PAGE-WATCH cannot run (table or state): ${page.url}`, `PAGE-WATCH cannot run (page ${hash(page.url)})`).catch(() => false);
     }
   }
+  await tellNoAnswer(d, silent).catch(() => d.log?.('[page-watch] no-answer line not written'));
 }
 
 /** Telegram, when both keys are stored; null otherwise. The address holds the token: no error text is ever logged. */
